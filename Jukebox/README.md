@@ -25,10 +25,15 @@ view's original 8x8 icons and their masks, drawn in `tools/make_icons.py`.
 
 ## Controls
 
-| Screen | Up/Down | A/C | Start | B |
-| --- | --- | --- | --- | --- |
-| Song list | Select | Play | Play | Stop |
-| Note view | Play the previous or next song | Replay | Back to the list; the song plays on | Stop and go back to the list |
+| Screen | Up/Down | A/C | Start | B | Left |
+| --- | --- | --- | --- | --- | --- |
+| Song list | Select | Play | Play | Stop | Fade out |
+| Note view | Play the previous or next song | Replay | Back to the list; the song plays on | Stop and go back to the list | Fade out, then go back to the list |
+
+Left sends the driver's fade command (`$E1`), as the retail game does. The
+driver silences DAC and PSG at once, then lowers FM volume once every 6
+updates, 40 times, and stops. That takes 241 driver updates, about 4 seconds.
+The front end counts the same updates and then marks the song stopped.
 
 ## Image layout
 

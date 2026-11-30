@@ -46,6 +46,7 @@ PSG_input =		$C00011
 ; Z80 driver variables (Sound/Z80 Sound Driver.asm, fix_sndbugs = 0)
 zPalFlag =		$1C02
 zMusicNumber =		$1C0A
+cmd_FadeOut =		$E1	; the driver's music fade, as retail uses it
 
 ; ---------------------------------------------------------------------------
 ; Exporter contract
@@ -97,6 +98,10 @@ PLAY_DELAY =		8	; frames between driver release and the music request
 ; first notes. Measured in an emulator against the exporter's sequencer.
 SYNC_UPDATES =		1
 PAL_DOUBLE_UPDATE =	5	; zPalDblUpdCounter reload value in the S&K driver
+; zFadeOutMusic lowers FM volume $28 times, once every 6 driver updates, then
+; stops all sound. The jukebox counts the same updates and then shows the
+; song as stopped.
+FADE_UPDATES =		$28*6+1
 
 ; ---------------------------------------------------------------------------
 ; RAM
@@ -134,6 +139,7 @@ RAM_StepCount =		RAM_Start+62	; word
 RAM_StepList =		RAM_Start+64	; MAX_STEP x (y.b, icon.b)
 RAM_Tails =		RAM_Start+112	; CHANNELS x TL_Size
 RAM_Now =		RAM_Start+200	; CHANNELS x NW_Size
+RAM_FadeEnd =		RAM_Start+244	; long, song frame the fade finishes, or 0
 RAM_ColumnBuffer =	RAM_Start+$400	; 2 x COLUMN_BYTES
 System_stack =		$FFFFFE00
 
@@ -151,6 +157,7 @@ NW_Size =		4
 ; Pad bits after ReadPad
 PAD_Up =		0
 PAD_Down =		1
+PAD_Left =		2
 PAD_B =			4
 
 ; Screen
@@ -348,6 +355,7 @@ PlayEntry:
 		st	(RAM_Dirty).w
 		move.b	#PAL_DOUBLE_UPDATE,(RAM_PalCount).w	; as zInitAudioDriver sets it
 		move.l	#-$100000,(RAM_SongFrame).w		; no song yet
+		clr.l	(RAM_FadeEnd).w
 
 		move.w	#$100,(Z80_bus_request).l
 		move.w	#$100,(Z80_reset).l	; the bus is granted only out of reset
@@ -413,6 +421,39 @@ UpdatePlay:
 		tst.w	(RAM_Playing).w
 		bmi.s	.done
 		addq.l	#1,(RAM_Ticks).w
+		move.l	(RAM_FadeEnd).w,d0
+		beq.s	.done
+		cmp.l	(RAM_SongFrame).w,d0
+		bgt.s	.done
+		moveq	#-1,d0			; the driver has stopped all sound
+		bsr.w	PlayEntry
+		tst.b	(RAM_Screen).w
+		bne.w	ShowList
+.done:
+		rts
+
+; ---------------------------------------------------------------------------
+; Left fades the playing song out with the driver's own fade, as the retail
+; game does. It halts DAC and PSG at once and lowers FM over about 4 seconds.
+FadeOut:
+		tst.w	(RAM_Playing).w
+		bmi.s	.done
+		tst.w	(RAM_PlayDelay).w	; not requested yet
+		bne.s	.done
+		tst.l	(RAM_FadeEnd).w
+		bne.s	.done
+		move.w	#$100,(Z80_bus_request).l
+.wait_bus:
+		btst	#0,(Z80_bus_request).l
+		bne.s	.wait_bus
+		move.b	#cmd_FadeOut,(Z80_RAM+zMusicNumber).l
+		move.w	#0,(Z80_bus_request).l
+		move.l	(RAM_SongFrame).w,d0
+		addi.l	#FADE_UPDATES,d0
+		bne.s	.store
+		moveq	#1,d0
+.store:
+		move.l	d0,(RAM_FadeEnd).w
 .done:
 		rts
 
@@ -487,6 +528,8 @@ HandleInput:
 		bsr.w	PlayEntry
 		bra.w	ShowView
 .not_play:
+		btst	#PAD_Left,d2
+		bne.w	FadeOut
 		btst	#PAD_B,d2
 		beq.s	.done
 		moveq	#-1,d0
@@ -495,8 +538,8 @@ HandleInput:
 		rts
 
 ; ---------------------------------------------------------------------------
-; Note view: Up/Down play the previous or next song, A/C replay, B stops and
-; Start returns to the list while the song plays on.
+; Note view: Up/Down play the previous or next song, A/C replay, Left fades
+; out, B stops and Start returns to the list while the song plays on.
 ViewInput:
 		move.b	(RAM_Press).w,d2
 		move.w	(RAM_Playing).w,d0
@@ -515,6 +558,8 @@ ViewInput:
 		bhs.s	.done
 		bra.s	.play
 .not_down:
+		btst	#PAD_Left,d2
+		bne.w	FadeOut
 		move.b	d2,d3
 		andi.b	#$60,d3			; A or C
 		bne.s	.play
@@ -948,7 +993,7 @@ ShowView:
 		move.w	#ATTR_ACCENT,d3
 		bsr.w	DrawFixed
 .help:
-		moveq	#1,d0
+		moveq	#0,d0
 		moveq	#HELP_Y,d1
 		bsr.w	SetCursor
 		lea	Text_ViewHelp(pc),a0
@@ -1401,11 +1446,11 @@ Text_Title:	dc.b "OPENSMPSDECK JUKEBOX",0
 Text_Driver:	dc.b "S&K SOUND DRIVER  ",0
 Text_Songs:	dc.b " SONGS",0
 Text_Empty:	dc.b "NO SONGS. EXPORT WITH OPENSMPSDECK.",0
-Text_Help:	dc.b "UP/DOWN SELECT  A/C/START PLAY  B STOP",0
+Text_Help:	dc.b "U/D SELECT A/C/START PLAY B STOP < FADE",0
 Text_Playing:	dc.b "PLAYING ",0
 Text_Stopped:	dc.b "STOPPED",0
 Text_Blank:	dc.b 0
-Text_ViewHelp:	dc.b "U/D SONG  A REPLAY  B STOP  START LIST",0
+Text_ViewHelp:	dc.b "U/D SONG A REDO B STOP < FADE START LIST",0
 Text_Hit:	dc.b "HIT"
 Text_Rest:	dc.b "---"
 LegendNames:	dc.b "FM1FM2FM3FM4FM5FM6PS1PS2PS3NOIDAC"
