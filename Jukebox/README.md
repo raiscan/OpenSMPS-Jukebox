@@ -1,7 +1,8 @@
 # OpenSMPSDeck jukebox front end
 
 A small Mega Drive program that boots to a song list and plays songs on the
-Sonic & Knuckles Z80 sound driver. [OpenSMPSDeck](https://github.com/raiscan/open-smps-deck)
+Sonic & Knuckles Z80 sound driver. While a song plays, a Mario Paint-style
+note view scrolls the song's notes past a playhead. [OpenSMPSDeck](https://github.com/raiscan/open-smps-deck)
 uses it for its `rom jukebox` export, which is a fast way to test songs on
 hardware or a flash cart.
 
@@ -19,7 +20,15 @@ This writes `Jukebox/jukebox.bin` (the front end) and `Jukebox/jukebox.lst`.
 OpenSMPSDeck pins the front end by SHA-256 in `upstream/s3k-jukebox.lock.json`.
 
 `font.bin` holds 95 tiles (ASCII 0x20–0x7E) converted from the public-domain
-X11 misc-fixed 5x8 font by `tools/make_font.py`.
+X11 misc-fixed 5x8 font by `tools/make_font.py`. `icons.bin` holds the note
+view's original 8x8 icons and their masks, drawn in `tools/make_icons.py`.
+
+## Controls
+
+| Screen | Up/Down | A/C | Start | B |
+| --- | --- | --- | --- | --- |
+| Song list | Select | Play | Play | Stop |
+| Note view | Play the previous or next song | Replay | Back to the list; the song plays on | Stop and go back to the list |
 
 ## Image layout
 
@@ -31,7 +40,7 @@ X11 misc-fixed 5x8 font by `tools/make_font.py`.
 | `0E0000–0FFFFF` | SK music banks 1–2, DAC bank 1, SFX bank | exporter, copied from retail |
 | `2C8000–2DFFFF` | S3 music banks 3–5 | exporter, copied from retail |
 | `2E8000–2F7FFF` | S3 DAC banks 2–3 | exporter, copied from retail |
-| anything else from `01A000` | Song and per-song DAC banks | exporter |
+| anything else from `01A000` | Song banks, per-song DAC banks, then note view scores | exporter |
 
 Every retail sound bank stays at its retail address. The Z80 RAM image then
 equals what retail `SndDrvInit` loads, byte for byte, and stock songs, stock
@@ -46,7 +55,7 @@ All values are big-endian.
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | Magic `OSDJ` |
-| 4 | 2 | Version, `1` |
+| 4 | 2 | Version, `2` |
 | 6 | 2 | Entry count, at most 99 |
 | 8 | 2 | Entry to play at boot, or `$FFFF` |
 | 16 | 48 × count | Entries |
@@ -60,10 +69,45 @@ Each entry:
 | 33 | 1 | Reserved, 0 |
 | 36 | 4 | ROM address of the Z80 RAM write list |
 | 40 | 2 | Number of writes |
+| 44 | 4 | ROM address of the note view score, or 0 for none |
 
 A write list is a run of `(Z80 address.w, value.w)` pairs. The low byte of the
 value is written. The writes install the song's bank and pointer in its music
 ID slot, plus any extra DAC samples or PSG envelopes the song needs.
+
+## Note view score
+
+The exporter plays each song through its sequencer one driver update at a time
+and records when each note starts. All values are big-endian.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 2 | Driver updates per step, 8.8 fixed point, 4.0–16.0 |
+| 2 | 2 | Scroll pixels per driver update, 8.8 (16 pixels per step) |
+| 4 | 2 | Event count |
+| 6 | 2 | Song length in driver updates |
+| 8 | 8 × count | Events, sorted by frame |
+
+Each event:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 2 | Driver update that starts it |
+| 2 | 2 | Driver updates it holds; 0 for a drum hit |
+| 4 | 1 | Icon top row in the 168-pixel note area |
+| 5 | 1 | Icon: 0–5 FM1–6, 6–8 PSG1–3, 9 noise, 10–13 kick, snare, cymbal, tom. Bit 7 marks a sharp. |
+| 6 | 1 | MIDI note, for the legend |
+| 7 | 1 | Channel: 0–5 FM, 6–8 PSG, 9 noise, 10 DAC |
+
+Each step is two 8-pixel columns: a column for sharp signs, then the notes.
+The front end draws each column in RAM and uploads it during VBlank to one
+of 44 tile slots, so the plane needs no other per-frame updates. Held notes
+draw a line in the channel's colour until they end.
+
+VInt counts driver updates as the driver does. On a PAL console the driver
+updates twice whenever its counter runs down from 5, and VInt does the same,
+so the view stays in time without reading Z80 RAM. The count starts at
+`-SYNC_UPDATES` when the front end writes `zMusicNumber`.
 
 ## Play sequence
 

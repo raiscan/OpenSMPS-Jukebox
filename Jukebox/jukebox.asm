@@ -10,10 +10,17 @@
 ;   JB_Manifest  the song list and each song's Z80 RAM writes
 ;   sound banks  copied byte for byte to their retail ROM addresses
 ;   song banks   one 32 KB bank per song, in space the retail sound does not use
+;   note views   one score per song: the song's notes, timed in driver updates
 ;
 ; Each play reloads the driver image, applies the song's Z80 RAM writes and
 ; releases the Z80. It then waits PLAY_DELAY frames and requests the song's
 ; music ID. This is the same sequence as retail SndDrvInit plus Play_Music.
+;
+; While a song plays, the note view scrolls the song's score past a playhead,
+; Mario Paint style. The score comes from the exporter, which plays the song
+; through its sequencer one driver update at a time. VInt counts driver
+; updates the same way the driver does, including its PAL double updates, so
+; the view needs no Z80 bus access while the song plays.
 ;
 ; See Jukebox/README.md for the manifest layout. OpenSMPSDeck reads
 ; jukebox.lst to locate the labels marked "exporter contract".
@@ -50,7 +57,7 @@ JB_DriverSize =		$2000
 JB_ImageEnd =		$1A000	; first byte the exporter may use for other data
 
 JB_Magic =		'OSDJ'
-JB_Version =		1
+JB_Version =		2
 JB_MaxSongs =		99
 
 ; Manifest header
@@ -66,9 +73,30 @@ EN_Slot =		32	; byte, music ID to request
 EN_Flags =		33	; byte, reserved
 EN_Writes =		36	; long, ROM address of (z80 address.w, value.w) pairs
 EN_WriteCount =		40	; word
+EN_Score =		44	; long, ROM address of the note view score, or 0
 EN_Size =		48
 
+; Note view score
+SC_Grid =		0	; word, driver updates per step, 8.8
+SC_PixelsPerFrame =	2	; word, scroll pixels per driver update, 8.8
+SC_Count =		4	; word, events
+SC_Frames =		6	; word, length in driver updates
+SC_Events =		8
+EV_Frame =		0	; word, driver update that starts the event
+EV_Length =		2	; word, driver updates held; 0 for drum hits
+EV_Y =			4	; byte, icon top row in the note area
+EV_Icon =		5	; byte, icon; bit 7 marks a sharp
+EV_Pitch =		6	; byte, MIDI note
+EV_Channel =		7	; byte, 0-5 FM, 6-8 PSG, 9 noise, 10 DAC
+EV_Size =		8
+GRID_MIN =		4<<8
+GRID_MAX =		16<<8
+
 PLAY_DELAY =		8	; frames between driver release and the music request
+; Driver updates from the music request to the update that plays the song's
+; first notes. Measured in an emulator against the exporter's sequencer.
+SYNC_UPDATES =		1
+PAL_DOUBLE_UPDATE =	5	; zPalDblUpdCounter reload value in the S&K driver
 
 ; ---------------------------------------------------------------------------
 ; RAM
@@ -88,7 +116,37 @@ RAM_VFlag =		RAM_Start+22	; byte
 RAM_Dirty =		RAM_Start+23	; byte
 RAM_PlaySlot =		RAM_Start+24	; byte
 RAM_Pal =		RAM_Start+25	; byte, nonzero on a 50 Hz console
+RAM_Screen =		RAM_Start+26	; byte, 0 song list, 1 note view
+RAM_PalCount =		RAM_Start+27	; byte, mirrors zPalDblUpdCounter
+RAM_SongFrame =		RAM_Start+28	; long, signed driver updates since the song's first
+RAM_Score =		RAM_Start+32	; long, score, or 0
+RAM_EvPtr =		RAM_Start+36	; long, next event to draw
+RAM_EvLeft =		RAM_Start+40	; word
+RAM_Composed =		RAM_Start+42	; word, next column to draw
+RAM_NowPtr =		RAM_Start+44	; long, next event to reach the playhead
+RAM_NowLeft =		RAM_Start+48	; word
+RAM_Grid =		RAM_Start+50	; word, 8.8
+RAM_PixelsPerFrame =	RAM_Start+52	; word, 8.8
+RAM_Scroll =		RAM_Start+54	; word, plane A scroll for the note area
+RAM_UpCount =		RAM_Start+56	; word, columns waiting for VBlank
+RAM_UpColumn =		RAM_Start+58	; 2 words
+RAM_StepCount =		RAM_Start+62	; word
+RAM_StepList =		RAM_Start+64	; MAX_STEP x (y.b, icon.b)
+RAM_Tails =		RAM_Start+112	; CHANNELS x TL_Size
+RAM_Now =		RAM_Start+200	; CHANNELS x NW_Size
+RAM_ColumnBuffer =	RAM_Start+$400	; 2 x COLUMN_BYTES
 System_stack =		$FFFFFE00
+
+MAX_STEP =		24
+CHANNELS =		11
+NOISE_CHANNEL =		9
+TL_End =		0	; word, driver update the held note ends
+TL_Step =		2	; word, step it started on
+TL_Y =			4	; byte
+TL_Size =		8
+NW_End =		0	; word, driver update the legend entry goes dim
+NW_Pitch =		2	; byte
+NW_Size =		4
 
 ; Pad bits after ReadPad
 PAD_Up =		0
@@ -103,6 +161,25 @@ ATTR_TEXT =		0<<13
 ATTR_CURSOR =		1<<13
 ATTR_DIM =		2<<13
 ATTR_ACCENT =		3<<13
+
+; Note view. The note area is VIEW_ROWS cells from VIEW_TOP. Each step of the
+; score is two 8-pixel columns: a sharp column, then a note column. Each
+; column is drawn in RAM and uploaded to one of SLOTS tile slots.
+VIEW_TOP =		2
+VIEW_ROWS =		21
+COLUMN_BYTES =		VIEW_ROWS*32
+SLOTS =			44
+SLOT_TILE =		128
+ICON_TILE =		1	; icons occupy tiles 1-15
+ICON_COUNT =		15
+ICON_SHARP =		14
+TILE_STAFF =		16
+TILE_HEAD =		17
+TILE_STAFF_HEAD =	18
+PLAYHEAD_X =		64
+NOTE_ORIGIN =		PLAYHEAD_X-12	; screen x of step 0's note column at frame 0
+LEGEND_Y =		23
+HELP_Y =		26
 
 ; ===========================================================================
 StartOfROM:
@@ -149,9 +226,22 @@ ErrorTrap:
 HInt:
 		rte
 
+; The Z80 driver updates once per VInt. On a PAL console it updates twice
+; whenever its counter has run down, then reloads it.
 VInt:
 		addq.l	#1,(RAM_Frame).w
 		st	(RAM_VFlag).w
+		addq.l	#1,(RAM_SongFrame).w
+		tst.b	(RAM_Pal).w
+		beq.s	.done
+		tst.b	(RAM_PalCount).w
+		bne.s	.count
+		move.b	#PAL_DOUBLE_UPDATE,(RAM_PalCount).w
+		addq.l	#1,(RAM_SongFrame).w
+		rte
+.count:
+		subq.b	#1,(RAM_PalCount).w
+.done:
 		rte
 
 ; ===========================================================================
@@ -193,12 +283,20 @@ EntryPoint:
 		move.w	d0,(RAM_Cursor).w
 		bsr.w	ScrollToCursor
 		bsr.w	PlayEntry
+		bsr.w	ShowView
 
 MainLoop:
 		bsr.w	WaitVBlank
+		bsr.w	VBlankWork
 		bsr.w	ReadPad
 		bsr.w	HandleInput
 		bsr.w	UpdatePlay
+		tst.b	(RAM_Screen).w
+		beq.s	.list
+		bsr.w	UpdateView
+		bsr.w	DrawView
+		bra.s	MainLoop
+.list:
 		bsr.w	DrawDynamic
 		bra.s	MainLoop
 
@@ -248,6 +346,8 @@ PlayEntry:
 		clr.w	(RAM_PlayDelay).w
 		clr.l	(RAM_Ticks).w
 		st	(RAM_Dirty).w
+		move.b	#PAL_DOUBLE_UPDATE,(RAM_PalCount).w	; as zInitAudioDriver sets it
+		move.l	#-$100000,(RAM_SongFrame).w		; no song yet
 
 		move.w	#$100,(Z80_bus_request).l
 		move.w	#$100,(Z80_reset).l	; the bus is granted only out of reset
@@ -307,6 +407,7 @@ UpdatePlay:
 		bne.s	.wait_bus
 		move.b	(RAM_PlaySlot).w,(Z80_RAM+zMusicNumber).l
 		move.w	#0,(Z80_bus_request).l
+		move.l	#-SYNC_UPDATES,(RAM_SongFrame).w
 		rts
 .tick:
 		tst.w	(RAM_Playing).w
@@ -342,6 +443,8 @@ ReadPad:
 
 ; ---------------------------------------------------------------------------
 HandleInput:
+		tst.b	(RAM_Screen).w
+		bne.w	ViewInput
 		move.b	(RAM_Press).w,d2
 		andi.b	#3,d2
 		beq.s	.held
@@ -382,12 +485,58 @@ HandleInput:
 		cmp.w	(RAM_Count).w,d0
 		bhs.s	.not_play
 		bsr.w	PlayEntry
-		rts
+		bra.w	ShowView
 .not_play:
 		btst	#PAD_B,d2
 		beq.s	.done
 		moveq	#-1,d0
 		bsr.w	PlayEntry
+.done:
+		rts
+
+; ---------------------------------------------------------------------------
+; Note view: Up/Down play the previous or next song, A/C replay, B stops and
+; Start returns to the list while the song plays on.
+ViewInput:
+		move.b	(RAM_Press).w,d2
+		move.w	(RAM_Playing).w,d0
+		bmi.s	.list
+		btst	#PAD_Up,d2
+		beq.s	.not_up
+		tst.w	d0
+		beq.s	.done
+		subq.w	#1,d0
+		bra.s	.play
+.not_up:
+		btst	#PAD_Down,d2
+		beq.s	.not_down
+		addq.w	#1,d0
+		cmp.w	(RAM_Count).w,d0
+		bhs.s	.done
+		bra.s	.play
+.not_down:
+		move.b	d2,d3
+		andi.b	#$60,d3			; A or C
+		bne.s	.play
+		btst	#PAD_B,d2
+		beq.s	.not_b
+		moveq	#-1,d0
+		bsr.w	PlayEntry
+		bra.w	ShowList
+.not_b:
+		tst.b	d2			; Start
+		bpl.s	.done
+.list:
+		move.w	(RAM_Playing).w,d0
+		bmi.w	ShowList
+		move.w	d0,(RAM_Cursor).w
+		bsr.w	ScrollToCursor
+		bra.w	ShowList
+.play:
+		move.w	d0,(RAM_Cursor).w
+		bsr.w	ScrollToCursor
+		bsr.w	PlayEntry
+		bra.w	ShowView
 .done:
 		rts
 
@@ -450,7 +599,28 @@ InitVDP:
 .font:
 		move.w	(a0)+,(a5)
 		dbf	d0,.font
+
+		move.l	#$40200000,(a4)		; VRAM 0020 = ICON_TILE
+		lea	Icons(pc),a0
+		move.w	#ICON_COUNT*32/4-1,d0
+.icons:
+		move.l	(a0)+,(a5)
+		dbf	d0,.icons
+		lea	StaffTiles(pc),a0	; TILE_STAFF follows the icons
+		moveq	#StaffTiles_End-StaffTiles,d0
+		lsr.w	#2,d0
+		subq.w	#1,d0
+.staff:
+		move.l	(a0)+,(a5)
+		dbf	d0,.staff
 		rts
+
+; Staff line, playhead, and the two crossed.
+StaffTiles:
+		dc.l $33333333,0,0,0,0,0,0,0
+		dc.l $66000000,$66000000,$66000000,$66000000,$66000000,$66000000,$66000000,$66000000
+		dc.l $66333333,$66000000,$66000000,$66000000,$66000000,$66000000,$66000000,$66000000
+StaffTiles_End:
 
 VDPRegisters:
 		dc.w $8004	; HInt off
@@ -461,7 +631,7 @@ VDPRegisters:
 		dc.w $8578	; sprites $F000
 		dc.w $8700	; backdrop palette 0 colour 0
 		dc.w $8AFF
-		dc.w $8B00	; full-screen scrolling
+		dc.w $8B02	; scroll each 8-line cell row
 		dc.w $8C81	; 40 cells
 		dc.w $8D3F	; HScroll $FC00
 		dc.w $8F02	; auto-increment 2
@@ -470,9 +640,11 @@ VDPRegisters:
 		dc.w $9200
 VDPRegisters_End:
 
-; 0BGR. Colour 1 is ink and colour 2 is the font's shadow.
+; 0BGR. Colour 1 is ink and colour 2 is the font's shadow. Line 0 also holds
+; the note view: 3 staff, then the icon fills in Jukebox/tools/make_icons.py.
 Palette:
-		dc.w $0400,$0EEE,$0200,0,0,0,0,0,0,0,0,0,0,0,0,0	; text
+		dc.w $0400,$0EEE,$0200,$0864,$000E,$006E,$00EE,$0A6E	; text and note view
+		dc.w $00C4,$0EE0,$0E62,$0C4A,$0ECC,$0888,$0248,$06AC
 		dc.w $0400,$00EE,$0200,0,0,0,0,0,0,0,0,0,0,0,0,0	; cursor
 		dc.w $0400,$0A88,$0200,0,0,0,0,0,0,0,0,0,0,0,0,0	; dim
 		dc.w $0400,$0EE4,$0200,0,0,0,0,0,0,0,0,0,0,0,0,0	; accent
@@ -484,6 +656,9 @@ SetCursor:
 		add.w	d0,d1
 		add.w	d1,d1
 		addi.w	#$C000,d1
+
+; d1.w = VRAM address. Sets a VRAM write address. Trashes d2.
+SetVramWrite:
 		move.w	d1,d2
 		andi.w	#$3FFF,d2
 		ori.w	#$4000,d2
@@ -691,6 +866,527 @@ DrawTime:
 		bsr.w	DrawDec2
 		rts
 
+; ===========================================================================
+; Note view
+; ===========================================================================
+; Display off. Clears planes A and B, the sprite table and the scroll table.
+ClearPlanes:
+		move.w	#$8124,(VDP_control_port).l
+		move.l	#$40000003,(VDP_control_port).l	; VRAM C000
+		moveq	#0,d0
+		move.w	#$4000/4-1,d1
+.clear:
+		move.l	d0,(VDP_data_port).l
+		dbf	d1,.clear
+		rts
+
+ShowList:
+		bsr.s	ClearPlanes
+		sf	(RAM_Screen).w
+		bsr.w	DrawStatic
+		st	(RAM_Dirty).w
+		move.w	#$8164,(VDP_control_port).l
+		rts
+
+; Opens the note view for RAM_Playing, which has just been requested.
+ShowView:
+		bsr.s	ClearPlanes
+		move.b	#1,(RAM_Screen).w
+		lea	(RAM_StepCount).w,a0		; clear steps, tails and the legend
+		moveq	#0,d0
+		move.w	#(RAM_Now+CHANNELS*NW_Size-RAM_StepCount)/2-1,d1
+.clear_state:
+		move.w	d0,(a0)+
+		dbf	d1,.clear_state
+		clr.w	(RAM_Composed).w
+		clr.w	(RAM_UpCount).w
+		clr.w	(RAM_EvLeft).w
+		clr.w	(RAM_NowLeft).w
+		clr.l	(RAM_Score).w
+		move.w	#6<<8,(RAM_Grid).w
+		move.w	#(16<<16)/(6<<8),(RAM_PixelsPerFrame).w
+		move.w	#NOTE_ORIGIN,(RAM_Scroll).w
+
+		move.w	(RAM_Playing).w,d0
+		bmi.s	.no_score
+		bsr.w	EntryAddress
+		move.l	EN_Score(a2),d0
+		beq.s	.no_score
+		btst	#0,d0
+		bne.s	.no_score
+		cmpi.l	#JB_ImageEnd,d0
+		blo.s	.no_score
+		cmpi.l	#$400000-SC_Events,d0
+		bhs.s	.no_score
+		movea.l	d0,a0
+		move.w	SC_Grid(a0),d1
+		cmpi.w	#GRID_MIN,d1
+		blo.s	.no_score
+		cmpi.w	#GRID_MAX,d1
+		bhi.s	.no_score
+		tst.w	SC_PixelsPerFrame(a0)
+		beq.s	.no_score
+		move.l	a0,(RAM_Score).w
+		move.w	d1,(RAM_Grid).w
+		move.w	SC_PixelsPerFrame(a0),(RAM_PixelsPerFrame).w
+		move.w	SC_Count(a0),(RAM_EvLeft).w
+		move.w	SC_Count(a0),(RAM_NowLeft).w
+		lea	SC_Events(a0),a0
+		move.l	a0,(RAM_EvPtr).w
+		move.l	a0,(RAM_NowPtr).w
+.no_score:
+		bsr.w	DrawStaff
+
+		moveq	#1,d0
+		moveq	#1,d1
+		bsr.w	SetCursor
+		move.w	(RAM_Playing).w,d0
+		bmi.s	.help
+		bsr.w	EntryAddress
+		lea	EN_Title(a2),a0
+		moveq	#30,d4
+		move.w	#ATTR_ACCENT,d3
+		bsr.w	DrawFixed
+.help:
+		moveq	#1,d0
+		moveq	#HELP_Y,d1
+		bsr.w	SetCursor
+		lea	Text_ViewHelp(pc),a0
+		move.w	#ATTR_DIM,d3
+		bsr.w	DrawString
+		move.w	#$8164,(VDP_control_port).l
+		rts
+
+; Plane B: the staff lines and the playhead.
+DrawStaff:
+		moveq	#0,d5			; note area row
+.row:
+		moveq	#0,d0
+		moveq	#VIEW_TOP,d1
+		add.w	d5,d1
+		lsl.w	#6,d1
+		add.w	d1,d1
+		addi.w	#$E000,d1
+		bsr.w	SetVramWrite
+		lea	StaffRows(pc),a0
+		moveq	#0,d3
+		move.b	(a0,d5.w),d3
+		moveq	#0,d6			; column
+.column:
+		moveq	#0,d0
+		tst.b	d3
+		beq.s	.space
+		moveq	#TILE_STAFF,d0
+.space:
+		cmpi.w	#PLAYHEAD_X/8,d6
+		bne.s	.put
+		moveq	#TILE_HEAD,d0
+		tst.b	d3
+		beq.s	.put
+		moveq	#TILE_STAFF_HEAD,d0
+.put:
+		move.w	d0,(VDP_data_port).l
+		addq.w	#1,d6
+		cmpi.w	#64,d6
+		blo.s	.column
+		addq.w	#1,d5
+		cmpi.w	#VIEW_ROWS,d5
+		blo.s	.row
+		rts
+
+; ---------------------------------------------------------------------------
+; Runs at the start of VBlank: scrolls the note area and uploads the columns
+; UpdateView drew last frame.
+VBlankWork:
+		tst.b	(RAM_Screen).w
+		beq.s	.done
+		move.w	#$8F20,(VDP_control_port).l	; one word per cell row
+		move.w	#$FC00+VIEW_TOP*32,d1
+		bsr.w	SetVramWrite
+		move.w	(RAM_Scroll).w,d0
+		moveq	#VIEW_ROWS-1,d1
+.scroll:
+		move.w	d0,(VDP_data_port).l
+		dbf	d1,.scroll
+		move.w	#$8F02,(VDP_control_port).l
+		move.w	(RAM_UpCount).w,d7
+		beq.s	.done
+		lea	(RAM_ColumnBuffer).w,a0
+		move.w	(RAM_UpColumn).w,d0
+		bsr.s	UploadColumn
+		cmpi.w	#2,d7
+		bne.s	.uploaded
+		lea	(RAM_ColumnBuffer+COLUMN_BYTES).w,a0
+		move.w	(RAM_UpColumn+2).w,d0
+		bsr.s	UploadColumn
+.uploaded:
+		clr.w	(RAM_UpCount).w
+.done:
+		rts
+
+; d0.w = column, a0 = its tiles. Writes the slot and points plane A at it.
+UploadColumn:
+		moveq	#0,d1
+		move.w	d0,d1
+		divu.w	#SLOTS,d1
+		swap	d1
+		mulu.w	#VIEW_ROWS,d1
+		addi.w	#SLOT_TILE,d1
+		move.w	d1,d4			; first tile
+		lsl.w	#5,d1
+		bsr.w	SetVramWrite
+		move.w	#COLUMN_BYTES/4-1,d3
+.tiles:
+		move.l	(a0)+,(VDP_data_port).l
+		dbf	d3,.tiles
+		move.w	#$8F80,(VDP_control_port).l	; down one plane row per word
+		move.w	d0,d1
+		andi.w	#63,d1
+		add.w	d1,d1
+		addi.w	#$C000+VIEW_TOP*128,d1
+		bsr.w	SetVramWrite
+		moveq	#VIEW_ROWS-1,d3
+.names:
+		move.w	d4,(VDP_data_port).l
+		addq.w	#1,d4
+		dbf	d3,.names
+		move.w	#$8F02,(VDP_control_port).l
+		rts
+
+; ---------------------------------------------------------------------------
+; Sets the scroll, draws up to two new columns at the right edge and moves
+; the legend's cursor to the playhead.
+UpdateView:
+		; This scroll reaches the screen after the next VBlank, while the
+		; driver plays the next update. Aim one update ahead to match it.
+		move.l	(RAM_SongFrame).w,d0
+		addq.l	#1,d0
+		bpl.s	.started
+		moveq	#0,d0
+.started:
+		cmpi.l	#$FFFF,d0
+		bls.s	.in_range
+		move.l	#$FFFF,d0
+.in_range:
+		mulu.w	(RAM_PixelsPerFrame).w,d0
+		lsr.l	#8,d0			; pixels scrolled
+		move.w	#NOTE_ORIGIN,d1
+		sub.w	d0,d1
+		move.w	d1,(RAM_Scroll).w
+		addi.l	#320-NOTE_ORIGIN,d0
+		lsr.l	#3,d0
+		addq.l	#1,d0
+		cmpi.l	#$FFFF,d0
+		bls.s	.limit
+		move.l	#$FFFF,d0
+.limit:
+		move.w	d0,d5			; last column needed
+		tst.w	(RAM_UpCount).w
+		bne.s	.now
+		lea	(RAM_ColumnBuffer).w,a1
+		lea	(RAM_UpColumn).w,a3
+		moveq	#2-1,d7
+.compose:
+		move.w	(RAM_Composed).w,d0
+		cmp.w	d5,d0
+		bhi.s	.now
+		cmpi.w	#$FFFF,d0
+		beq.s	.now
+		move.w	d0,(a3)+
+		movem.l	d5/d7/a1/a3,-(sp)
+		bsr.w	ComposeColumn
+		movem.l	(sp)+,d5/d7/a1/a3
+		addq.w	#1,(RAM_Composed).w
+		addq.w	#1,(RAM_UpCount).w
+		lea	COLUMN_BYTES(a1),a1
+		dbf	d7,.compose
+
+.now:
+		move.l	(RAM_SongFrame).w,d0
+		move.w	(RAM_NowLeft).w,d1
+		beq.s	.now_done
+		movea.l	(RAM_NowPtr).w,a0
+.now_event:
+		moveq	#0,d2
+		move.w	EV_Frame(a0),d2
+		cmp.l	d0,d2
+		bgt.s	.now_store
+		moveq	#0,d3
+		move.b	EV_Channel(a0),d3
+		cmpi.w	#CHANNELS,d3
+		bhs.s	.now_next
+		lsl.w	#2,d3
+		lea	(RAM_Now).w,a2
+		adda.w	d3,a2
+		move.w	EV_Length(a0),d4
+		cmpi.w	#6,d4			; light drum hits and short notes for 6 updates
+		bhs.s	.long
+		moveq	#6,d4
+.long:
+		add.w	d2,d4
+		bcc.s	.end
+		move.w	#$FFFF,d4
+.end:
+		move.w	d4,NW_End(a2)
+		move.b	EV_Pitch(a0),NW_Pitch(a2)
+.now_next:
+		addq.l	#EV_Size,a0
+		subq.w	#1,d1
+		bne.s	.now_event
+.now_store:
+		move.l	a0,(RAM_NowPtr).w
+		move.w	d1,(RAM_NowLeft).w
+.now_done:
+		rts
+
+; ---------------------------------------------------------------------------
+; d0.w = column, a1 = 672-byte buffer. Column 2k is step k's sharp column and
+; 2k+1 its note column. Step k gathers the events nearest its time, k * grid.
+ComposeColumn:
+		movea.l	a1,a0
+		moveq	#0,d1
+		move.w	#COLUMN_BYTES/4-1,d2
+.clear:
+		move.l	d1,(a0)+
+		dbf	d2,.clear
+		tst.l	(RAM_Score).w
+		beq.w	.done
+		move.w	d0,d7
+		lsr.w	#1,d7			; step
+		btst	#0,d0
+		bne.w	.note_column
+
+		moveq	#0,d1
+		move.w	(RAM_Grid).w,d1
+		move.l	d1,d3
+		lsr.l	#1,d3
+		move.w	d7,d2
+		mulu.w	d1,d2
+		add.l	d3,d2			; end of the step's window, 8.8
+		clr.w	(RAM_StepCount).w
+		lea	(RAM_StepList).w,a2
+		movea.l	(RAM_EvPtr).w,a0
+		move.w	(RAM_EvLeft).w,d4
+		beq.s	.gathered
+.gather:
+		moveq	#0,d1
+		move.w	EV_Frame(a0),d1
+		lsl.l	#8,d1
+		cmp.l	d2,d1
+		bhs.s	.gathered
+		move.w	(RAM_StepCount).w,d1
+		cmpi.w	#MAX_STEP,d1
+		bhs.s	.tail
+		addq.w	#1,(RAM_StepCount).w
+		move.b	EV_Y(a0),(a2)+
+		move.b	EV_Icon(a0),(a2)+
+.tail:
+		move.w	EV_Length(a0),d1
+		beq.s	.next_event
+		moveq	#0,d3
+		move.b	EV_Channel(a0),d3
+		cmpi.w	#CHANNELS,d3
+		bhs.s	.next_event
+		lsl.w	#3,d3
+		lea	(RAM_Tails).w,a3
+		adda.w	d3,a3
+		add.w	EV_Frame(a0),d1
+		bcc.s	.tail_end
+		move.w	#$FFFF,d1
+.tail_end:
+		move.w	d1,TL_End(a3)
+		move.w	d7,TL_Step(a3)
+		move.b	EV_Y(a0),TL_Y(a3)
+.next_event:
+		addq.l	#EV_Size,a0
+		subq.w	#1,d4
+		bne.s	.gather
+.gathered:
+		move.l	a0,(RAM_EvPtr).w
+		move.w	d4,(RAM_EvLeft).w
+		bsr.s	DrawTails
+		lea	(RAM_StepList).w,a2
+		move.w	(RAM_StepCount).w,d4
+		bra.s	.sharp_next
+.sharp:
+		moveq	#0,d1
+		move.b	(a2)+,d1
+		move.b	(a2)+,d3
+		bpl.s	.sharp_next
+		moveq	#ICON_SHARP,d3
+		bsr.s	BlitIcon
+.sharp_next:
+		dbf	d4,.sharp
+		rts
+
+.note_column:
+		bsr.s	DrawTails
+		lea	(RAM_StepList).w,a2
+		move.w	(RAM_StepCount).w,d4
+		bra.s	.icon_next
+.icon:
+		moveq	#0,d1
+		move.b	(a2)+,d1
+		moveq	#0,d3
+		move.b	(a2)+,d3
+		andi.b	#$7F,d3
+		bsr.s	BlitIcon
+.icon_next:
+		dbf	d4,.icon
+.done:
+		rts
+
+; d7.w = step, a1 = column buffer. Draws a line through the column for each
+; note that started on an earlier step and still sounds at this one.
+DrawTails:
+		moveq	#0,d2
+		move.w	(RAM_Grid).w,d2
+		mulu.w	d7,d2			; step time, 8.8
+		lea	(RAM_Tails).w,a3
+		lea	ChannelInk(pc),a4
+		moveq	#CHANNELS-1,d5
+.channel:
+		cmp.w	TL_Step(a3),d7
+		bls.s	.next
+		moveq	#0,d1
+		move.w	TL_End(a3),d1
+		lsl.l	#8,d1
+		cmp.l	d2,d1
+		bls.s	.next
+		moveq	#0,d1
+		move.b	TL_Y(a3),d1
+		cmpi.w	#COLUMN_BYTES/4-8,d1
+		bhi.s	.next
+		addq.w	#3,d1
+		add.w	d1,d1
+		add.w	d1,d1
+		move.l	(a4),(a1,d1.w)
+		move.l	(a4),4(a1,d1.w)
+.next:
+		addq.l	#TL_Size,a3
+		addq.l	#4,a4
+		dbf	d5,.channel
+		rts
+
+; d1.w = top row, d3.w = icon, a1 = column buffer. Keeps d4, d7, a1 and a2.
+BlitIcon:
+		cmpi.w	#COLUMN_BYTES/4-8,d1
+		bhi.s	.done
+		cmpi.w	#ICON_COUNT,d3
+		bhs.s	.done
+		lsl.w	#5,d3
+		lea	Icons(pc),a3
+		adda.w	d3,a3
+		lea	ICON_COUNT*32(a3),a4	; its mask
+		add.w	d1,d1
+		add.w	d1,d1
+		lea	(a1,d1.w),a0
+		moveq	#8-1,d5
+.row:
+		move.l	(a0),d6
+		and.l	(a4)+,d6
+		or.l	(a3)+,d6
+		move.l	d6,(a0)+
+		dbf	d5,.row
+.done:
+		rts
+
+; ---------------------------------------------------------------------------
+; Time, and a legend of every channel with the note it is playing.
+DrawView:
+		bsr.w	DrawTime
+		moveq	#0,d5			; channel
+.slot:
+		move.w	d5,d0
+		andi.w	#3,d0
+		mulu.w	#9,d0
+		addq.w	#2,d0
+		move.w	d5,d1
+		lsr.w	#2,d1
+		addi.w	#LEGEND_Y,d1
+		bsr.w	SetCursor
+		move.w	d5,d0
+		addq.w	#ICON_TILE,d0
+		move.w	d0,(VDP_data_port).l
+
+		lea	(RAM_Now).w,a2
+		move.w	d5,d0
+		lsl.w	#2,d0
+		adda.w	d0,a2
+		move.w	#ATTR_DIM,d3
+		moveq	#0,d4			; sounding
+		move.l	(RAM_SongFrame).w,d6
+		bmi.s	.label
+		moveq	#0,d0
+		move.w	NW_End(a2),d0
+		cmp.l	d0,d6
+		bhs.s	.label
+		move.w	#ATTR_TEXT,d3
+		moveq	#1,d4
+.label:
+		lea	LegendNames(pc),a0
+		move.w	d5,d0
+		mulu.w	#3,d0
+		adda.w	d0,a0
+		bsr.s	.three
+		moveq	#' ',d0
+		bsr.w	DrawChar
+		lea	Text_Rest(pc),a0
+		tst.w	d4
+		beq.s	.text
+		lea	Text_Hit(pc),a0
+		cmpi.w	#NOISE_CHANNEL,d5
+		bhs.s	.text
+		moveq	#0,d0
+		move.b	NW_Pitch(a2),d0
+		divu.w	#12,d0
+		move.l	d0,d1
+		swap	d1			; pitch class
+		subq.w	#1,d0			; octave
+		bpl.s	.octave
+		moveq	#0,d0
+.octave:
+		cmpi.w	#9,d0
+		bls.s	.digit
+		moveq	#9,d0
+.digit:
+		addi.w	#'0',d0
+		move.w	d0,d6
+		lea	NoteNames(pc),a0
+		add.w	d1,d1
+		adda.w	d1,a0
+		moveq	#0,d0
+		move.b	(a0)+,d0
+		bsr.w	DrawChar
+		cmpi.b	#'#',(a0)
+		bne.s	.natural
+		moveq	#'#',d0
+		bsr.w	DrawChar
+		move.w	d6,d0
+		bsr.w	DrawChar
+		bra.s	.next
+.natural:
+		move.w	d6,d0
+		bsr.w	DrawChar
+		moveq	#' ',d0
+		bsr.w	DrawChar
+		bra.s	.next
+.text:
+		bsr.s	.three
+.next:
+		addq.w	#1,d5
+		cmpi.w	#CHANNELS,d5
+		blo.w	.slot
+		rts
+.three:
+		moveq	#3-1,d2
+.char:
+		moveq	#0,d0
+		move.b	(a0)+,d0
+		bsr.w	DrawChar
+		dbf	d2,.char
+		rts
+
 ; ---------------------------------------------------------------------------
 SilencePSG:
 		lea	(PSG_input).l,a0
@@ -709,11 +1405,26 @@ Text_Help:	dc.b "UP/DOWN SELECT  A/C/START PLAY  B STOP",0
 Text_Playing:	dc.b "PLAYING ",0
 Text_Stopped:	dc.b "STOPPED",0
 Text_Blank:	dc.b 0
+Text_ViewHelp:	dc.b "U/D SONG  A REPLAY  B STOP  START LIST",0
+Text_Hit:	dc.b "HIT"
+Text_Rest:	dc.b "---"
+LegendNames:	dc.b "FM1FM2FM3FM4FM5FM6PS1PS2PS3NOIDAC"
+NoteNames:	dc.b "C C#D D#E F F#G G#A A#B "
+; Rows of the note area that carry a staff line: the treble and bass staves,
+; then the line above the drum lane.
+StaffRows:	dc.b 0,0,0,0,0,1,1,1,1,1,0,1,1,1,1,1,0,0,1,0,0
 		even
+; Held-note tails, one 8-pixel row per channel in its icon's fill colour.
+ChannelInk:	dc.l $44444444,$55555555,$66666666,$77777777,$88888888,$99999999
+		dc.l $AAAAAAAA,$BBBBBBBB,$CCCCCCCC,$DDDDDDDD,$EEEEEEEE
 
 ; Public-domain X11 misc-fixed 5x8, converted by Jukebox/tools/make_font.py.
 Font:		binclude "Jukebox/font.bin"
 Font_End:
+		even
+
+; Original 8x8 icons, then their AND masks, from Jukebox/tools/make_icons.py.
+Icons:		binclude "Jukebox/icons.bin"
 		even
 
 FrontEndEnd:
