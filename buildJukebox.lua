@@ -6,6 +6,6 @@
 
 local common = require "build_tools.lua.common"
 
-common.build_rom_and_handle_failure("Jukebox/jukebox", "Jukebox/jukebox", "", "-p=FF", false, "https://github.com/sonicretro/skdisasm")
+common.build_rom_and_handle_failure("Jukebox/jukebox", "Jukebox/jukebox", "", "-p=FF", false, "https://github.com/raiscan/OpenSMPS-Jukebox")
 
 common.exit()
