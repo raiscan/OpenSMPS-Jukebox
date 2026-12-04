@@ -58,7 +58,7 @@ JB_DriverSize =		$2000
 JB_ImageEnd =		$1A000	; first byte the exporter may use for other data
 
 JB_Magic =		'OSDJ'
-JB_Version =		2
+JB_Version =		3
 JB_MaxSongs =		99
 
 ; Manifest header
@@ -78,8 +78,8 @@ EN_Score =		44	; long, ROM address of the note view score, or 0
 EN_Size =		48
 
 ; Note view score
-SC_Grid =		0	; word, driver updates per step, 8.8
-SC_PixelsPerFrame =	2	; word, scroll pixels per driver update, 8.8
+SC_Speed =		0	; word, scroll pixels per driver update, SPEED_MIN-SPEED_MAX
+SC_Reserved =		2	; word, 0
 SC_Count =		4	; word, events
 SC_Frames =		6	; word, length in driver updates
 SC_Events =		8
@@ -90,8 +90,8 @@ EV_Icon =		5	; byte, icon; bit 7 marks a sharp
 EV_Pitch =		6	; byte, MIDI note
 EV_Channel =		7	; byte, 0-5 FM, 6-8 PSG, 9 noise, 10 DAC
 EV_Size =		8
-GRID_MIN =		4<<8
-GRID_MAX =		16<<8
+SPEED_MIN =		1
+SPEED_MAX =		4
 
 PLAY_DELAY =		8	; frames between driver release and the music request
 ; Driver updates from the music request to the update that plays the song's
@@ -130,25 +130,26 @@ RAM_EvLeft =		RAM_Start+40	; word
 RAM_Composed =		RAM_Start+42	; word, next column to draw
 RAM_NowPtr =		RAM_Start+44	; long, next event to reach the playhead
 RAM_NowLeft =		RAM_Start+48	; word
-RAM_Grid =		RAM_Start+50	; word, 8.8
-RAM_PixelsPerFrame =	RAM_Start+52	; word, 8.8
+RAM_Speed =		RAM_Start+52	; word, scroll pixels per driver update
 RAM_Scroll =		RAM_Start+54	; word, plane A scroll for the note area
 RAM_UpCount =		RAM_Start+56	; word, columns waiting for VBlank
 RAM_UpColumn =		RAM_Start+58	; 2 words
-RAM_StepCount =		RAM_Start+62	; word
-RAM_StepList =		RAM_Start+64	; MAX_STEP x (y.b, icon.b)
+RAM_ItemCount =		RAM_Start+62	; word, entries in RAM_Items
 RAM_Tails =		RAM_Start+112	; CHANNELS x TL_Size
 RAM_Now =		RAM_Start+200	; CHANNELS x NW_Size
 RAM_FadeEnd =		RAM_Start+244	; long, song frame the fade finishes, or 0
+RAM_TailPtr =		RAM_Start+248	; long, next event whose tail starts
+RAM_TailLeft =		RAM_Start+252	; word
+RAM_Items =		RAM_Start+$300	; MAX_ITEMS x (x.w, y.b, icon.b), icons near the column
 RAM_ColumnBuffer =	RAM_Start+$400	; 2 x COLUMN_BYTES
 System_stack =		$FFFFFE00
 
-MAX_STEP =		24
+MAX_ITEMS =		64
 CHANNELS =		11
 NOISE_CHANNEL =		9
-TL_End =		0	; word, driver update the held note ends
-TL_Step =		2	; word, step it started on
-TL_Y =			4	; byte
+TL_Start =		0	; word, first pixel of the line (wraps at 64K)
+TL_End =		2	; word, first pixel after it
+TL_Y =			4	; byte, the note's icon row
 TL_Size =		8
 NW_End =		0	; word, driver update the legend entry goes dim
 NW_Pitch =		2	; byte
@@ -169,9 +170,9 @@ ATTR_CURSOR =		1<<13
 ATTR_DIM =		2<<13
 ATTR_ACCENT =		3<<13
 
-; Note view. The note area is VIEW_ROWS cells from VIEW_TOP. Each step of the
-; score is two 8-pixel columns: a sharp column, then a note column. Each
-; column is drawn in RAM and uploaded to one of SLOTS tile slots.
+; Note view. The note area is VIEW_ROWS cells from VIEW_TOP. It scrolls a
+; whole number of pixels every driver update. Each 8-pixel column is drawn in
+; RAM, with icons at their exact pixels, and uploaded to one of SLOTS tile slots.
 VIEW_TOP =		2
 VIEW_ROWS =		21
 COLUMN_BYTES =		VIEW_ROWS*32
@@ -184,7 +185,11 @@ TILE_STAFF =		16
 TILE_HEAD =		17
 TILE_STAFF_HEAD =	18
 PLAYHEAD_X =		64
-NOTE_ORIGIN =		PLAYHEAD_X-12	; screen x of step 0's note column at frame 0
+; A note at driver update F has its icon's left edge at pixel F * speed +
+; ICON_OFFSET of the note area, and its sharp 6 pixels left of that. The area
+; scrolls so that the icon is centred on the playhead on the update it sounds.
+ICON_OFFSET =		8
+NOTE_ORIGIN =		PLAYHEAD_X-4-ICON_OFFSET	; screen x of note area pixel 0 at update 0
 LEGEND_Y =		23
 HELP_Y =		26
 
@@ -937,9 +942,9 @@ ShowList:
 ShowView:
 		bsr.s	ClearPlanes
 		move.b	#1,(RAM_Screen).w
-		lea	(RAM_StepCount).w,a0		; clear steps, tails and the legend
+		lea	(RAM_ItemCount).w,a0		; clear icons, tails and the legend
 		moveq	#0,d0
-		move.w	#(RAM_Now+CHANNELS*NW_Size-RAM_StepCount)/2-1,d1
+		move.w	#(RAM_Now+CHANNELS*NW_Size-RAM_ItemCount)/2-1,d1
 .clear_state:
 		move.w	d0,(a0)+
 		dbf	d1,.clear_state
@@ -948,8 +953,8 @@ ShowView:
 		clr.w	(RAM_EvLeft).w
 		clr.w	(RAM_NowLeft).w
 		clr.l	(RAM_Score).w
-		move.w	#6<<8,(RAM_Grid).w
-		move.w	#(16<<16)/(6<<8),(RAM_PixelsPerFrame).w
+		clr.w	(RAM_TailLeft).w
+		move.w	#2,(RAM_Speed).w
 		move.w	#NOTE_ORIGIN,(RAM_Scroll).w
 
 		move.w	(RAM_Playing).w,d0
@@ -964,21 +969,20 @@ ShowView:
 		cmpi.l	#$400000-SC_Events,d0
 		bhs.s	.no_score
 		movea.l	d0,a0
-		move.w	SC_Grid(a0),d1
-		cmpi.w	#GRID_MIN,d1
+		move.w	SC_Speed(a0),d1
+		cmpi.w	#SPEED_MIN,d1
 		blo.s	.no_score
-		cmpi.w	#GRID_MAX,d1
+		cmpi.w	#SPEED_MAX,d1
 		bhi.s	.no_score
-		tst.w	SC_PixelsPerFrame(a0)
-		beq.s	.no_score
 		move.l	a0,(RAM_Score).w
-		move.w	d1,(RAM_Grid).w
-		move.w	SC_PixelsPerFrame(a0),(RAM_PixelsPerFrame).w
+		move.w	d1,(RAM_Speed).w
 		move.w	SC_Count(a0),(RAM_EvLeft).w
 		move.w	SC_Count(a0),(RAM_NowLeft).w
+		move.w	SC_Count(a0),(RAM_TailLeft).w
 		lea	SC_Events(a0),a0
 		move.l	a0,(RAM_EvPtr).w
 		move.l	a0,(RAM_NowPtr).w
+		move.l	a0,(RAM_TailPtr).w
 .no_score:
 		bsr.w	DrawStaff
 
@@ -1113,8 +1117,7 @@ UpdateView:
 		bls.s	.in_range
 		move.l	#$FFFF,d0
 .in_range:
-		mulu.w	(RAM_PixelsPerFrame).w,d0
-		lsr.l	#8,d0			; pixels scrolled
+		mulu.w	(RAM_Speed).w,d0	; pixels scrolled: every update moves the same whole number
 		move.w	#NOTE_ORIGIN,d1
 		sub.w	d0,d1
 		move.w	d1,(RAM_Scroll).w
@@ -1185,8 +1188,10 @@ UpdateView:
 		rts
 
 ; ---------------------------------------------------------------------------
-; d0.w = column, a1 = 672-byte buffer. Column 2k is step k's sharp column and
-; 2k+1 its note column. Step k gathers the events nearest its time, k * grid.
+; d0.w = column, a1 = 672-byte buffer. Column c covers note area pixels 8c to
+; 8c+7. Icons, sharps and tails are drawn at their exact pixels, so an icon
+; can straddle two columns. Pixel positions are words and wrap at 64K; every
+; comparison takes the difference from the column's first pixel.
 ComposeColumn:
 		movea.l	a1,a0
 		moveq	#0,d1
@@ -1197,124 +1202,148 @@ ComposeColumn:
 		tst.l	(RAM_Score).w
 		beq.w	.done
 		move.w	d0,d7
-		lsr.w	#1,d7			; step
-		btst	#0,d0
-		bne.w	.note_column
+		lsl.w	#3,d7			; first pixel of the column
+		move.w	(RAM_Speed).w,d6
 
-		moveq	#0,d1
-		move.w	(RAM_Grid).w,d1
-		move.l	d1,d3
-		lsr.l	#1,d3
-		move.w	d7,d2
-		mulu.w	d1,d2
-		add.l	d3,d2			; end of the step's window, 8.8
-		clr.w	(RAM_StepCount).w
-		lea	(RAM_StepList).w,a2
-		movea.l	(RAM_EvPtr).w,a0
-		move.w	(RAM_EvLeft).w,d4
-		beq.s	.gathered
-.gather:
-		moveq	#0,d1
+		; Start the tails of notes whose icon starts in this column or
+		; earlier. A replaced tail first draws its last pixels here.
+		movea.l	(RAM_TailPtr).w,a0
+		move.w	(RAM_TailLeft).w,d4
+		beq.s	.tails_started
+.tail_event:
 		move.w	EV_Frame(a0),d1
-		lsl.l	#8,d1
-		cmp.l	d2,d1
-		bhs.s	.gathered
-		move.w	(RAM_StepCount).w,d1
-		cmpi.w	#MAX_STEP,d1
-		bhs.s	.tail
-		addq.w	#1,(RAM_StepCount).w
-		move.b	EV_Y(a0),(a2)+
-		move.b	EV_Icon(a0),(a2)+
-.tail:
-		move.w	EV_Length(a0),d1
-		beq.s	.next_event
+		mulu.w	d6,d1
+		addq.w	#ICON_OFFSET,d1		; icon x
+		move.w	d1,d2
+		sub.w	d7,d2
+		cmpi.w	#8,d2
+		bge.s	.tails_started
 		moveq	#0,d3
-		move.b	EV_Channel(a0),d3
-		cmpi.w	#CHANNELS,d3
-		bhs.s	.next_event
-		lsl.w	#3,d3
+		move.w	EV_Length(a0),d3
+		beq.s	.tail_next
+		moveq	#0,d2
+		move.b	EV_Channel(a0),d2
+		cmpi.w	#CHANNELS,d2
+		bhs.s	.tail_next
+		lsl.w	#3,d2
 		lea	(RAM_Tails).w,a3
-		adda.w	d3,a3
-		add.w	EV_Frame(a0),d1
-		bcc.s	.tail_end
-		move.w	#$FFFF,d1
-.tail_end:
-		move.w	d1,TL_End(a3)
-		move.w	d7,TL_Step(a3)
+		adda.w	d2,a3
+		movem.l	d1/d3,-(sp)
+		bsr.w	DrawTail
+		movem.l	(sp)+,d1/d3
+		mulu.w	d6,d3
+		cmpi.l	#30000,d3
+		bls.s	.tail_length
+		move.l	#30000,d3
+.tail_length:
+		add.w	d1,d3
+		move.w	d3,TL_End(a3)		; where the note ends
+		addq.w	#4,d1
+		move.w	d1,TL_Start(a3)		; from the icon's centre
 		move.b	EV_Y(a0),TL_Y(a3)
-.next_event:
+.tail_next:
 		addq.l	#EV_Size,a0
 		subq.w	#1,d4
-		bne.s	.gather
-.gathered:
+		bne.s	.tail_event
+.tails_started:
+		move.l	a0,(RAM_TailPtr).w
+		move.w	d4,(RAM_TailLeft).w
+
+		lea	(RAM_Tails).w,a3
+		moveq	#CHANNELS-1,d5
+.tails:
+		bsr.w	DrawTail
+		addq.l	#TL_Size,a3
+		dbf	d5,.tails
+
+		; Keep the icons that still reach this column, then add the ones
+		; that start within the next 16 pixels: a sharp sits left of its icon.
+		lea	(RAM_Items).w,a2
+		movea.l	a2,a3
+		move.w	(RAM_ItemCount).w,d4
+		moveq	#0,d5
+		bra.s	.keep_next
+.keep:
+		move.w	(a2),d1
+		sub.w	d7,d1
+		cmpi.w	#-8,d1
+		ble.s	.drop
+		move.l	(a2),(a3)+
+		addq.w	#1,d5
+.drop:
+		addq.l	#4,a2
+.keep_next:
+		dbf	d4,.keep
+		movea.l	(RAM_EvPtr).w,a0
+		move.w	(RAM_EvLeft).w,d4
+		beq.s	.entered
+.enter:
+		move.w	EV_Frame(a0),d1
+		mulu.w	d6,d1
+		addq.w	#ICON_OFFSET,d1
+		move.w	d1,d2
+		sub.w	d7,d2
+		cmpi.w	#16,d2
+		bge.s	.entered
+		cmpi.w	#MAX_ITEMS,d5
+		bhs.s	.enter_next
+		move.w	d1,(a3)+
+		move.b	EV_Y(a0),(a3)+
+		move.b	EV_Icon(a0),(a3)+
+		addq.w	#1,d5
+.enter_next:
+		addq.l	#EV_Size,a0
+		subq.w	#1,d4
+		bne.s	.enter
+.entered:
 		move.l	a0,(RAM_EvPtr).w
 		move.w	d4,(RAM_EvLeft).w
-		bsr.s	DrawTails
-		lea	(RAM_StepList).w,a2
-		move.w	(RAM_StepCount).w,d4
+		move.w	d5,(RAM_ItemCount).w
+
+		lea	(RAM_Items).w,a2	; sharps, under the icons
+		move.w	d5,d4
 		bra.s	.sharp_next
 .sharp:
+		tst.b	3(a2)
+		bpl.s	.sharp_skip
+		move.w	(a2),d2
+		sub.w	d7,d2
+		subq.w	#6,d2
 		moveq	#0,d1
-		move.b	(a2)+,d1
-		move.b	(a2)+,d3
-		bpl.s	.sharp_next
+		move.b	2(a2),d1
 		moveq	#ICON_SHARP,d3
 		bsr.s	BlitIcon
+.sharp_skip:
+		addq.l	#4,a2
 .sharp_next:
 		dbf	d4,.sharp
-		rts
 
-.note_column:
-		bsr.s	DrawTails
-		lea	(RAM_StepList).w,a2
-		move.w	(RAM_StepCount).w,d4
+		lea	(RAM_Items).w,a2
+		move.w	(RAM_ItemCount).w,d4
 		bra.s	.icon_next
 .icon:
+		move.w	(a2),d2
+		sub.w	d7,d2
 		moveq	#0,d1
-		move.b	(a2)+,d1
+		move.b	2(a2),d1
 		moveq	#0,d3
-		move.b	(a2)+,d3
+		move.b	3(a2),d3
 		andi.b	#$7F,d3
 		bsr.s	BlitIcon
+		addq.l	#4,a2
 .icon_next:
 		dbf	d4,.icon
 .done:
 		rts
 
-; d7.w = step, a1 = column buffer. Draws a line through the column for each
-; note that started on an earlier step and still sounds at this one.
-DrawTails:
-		moveq	#0,d2
-		move.w	(RAM_Grid).w,d2
-		mulu.w	d7,d2			; step time, 8.8
-		lea	(RAM_Tails).w,a3
-		lea	ChannelInk(pc),a4
-		moveq	#CHANNELS-1,d5
-.channel:
-		cmp.w	TL_Step(a3),d7
-		bls.s	.next
-		moveq	#0,d1
-		move.w	TL_End(a3),d1
-		lsl.l	#8,d1
-		cmp.l	d2,d1
-		bls.s	.next
-		moveq	#0,d1
-		move.b	TL_Y(a3),d1
-		cmpi.w	#COLUMN_BYTES/4-8,d1
-		bhi.s	.next
-		addq.w	#3,d1
-		add.w	d1,d1
-		add.w	d1,d1
-		move.l	(a4),(a1,d1.w)
-		move.l	(a4),4(a1,d1.w)
-.next:
-		addq.l	#TL_Size,a3
-		addq.l	#4,a4
-		dbf	d5,.channel
-		rts
-
-; d1.w = top row, d3.w = icon, a1 = column buffer. Keeps d4, d7, a1 and a2.
+; d1.w = top row, d2.w = icon x minus the column's first pixel (-7 to 7),
+; d3.w = icon, a1 = column buffer. Shifts each 8-pixel row of the icon and
+; its mask into the column. Keeps d4, d7, a1 and a2.
 BlitIcon:
+		cmpi.w	#-8,d2
+		ble.s	.done
+		cmpi.w	#8,d2
+		bge.s	.done
 		cmpi.w	#COLUMN_BYTES/4-8,d1
 		bhi.s	.done
 		cmpi.w	#ICON_COUNT,d3
@@ -1326,13 +1355,93 @@ BlitIcon:
 		add.w	d1,d1
 		add.w	d1,d1
 		lea	(a1,d1.w),a0
+		moveq	#-1,d1
 		moveq	#8-1,d5
-.row:
-		move.l	(a0),d6
-		and.l	(a4)+,d6
-		or.l	(a3)+,d6
+		tst.w	d2
+		bmi.s	.left
+		lsl.w	#2,d2			; 4 bits per pixel
+		lsr.l	d2,d1
+		not.l	d1			; keep the pixels left of the icon
+.right_row:
+		move.l	(a4)+,d6
+		lsr.l	d2,d6
+		or.l	d1,d6
+		and.l	(a0),d6
+		move.l	(a3)+,d0
+		lsr.l	d2,d0
+		or.l	d0,d6
 		move.l	d6,(a0)+
-		dbf	d5,.row
+		dbf	d5,.right_row
+.done:
+		rts
+.left:
+		neg.w	d2
+		lsl.w	#2,d2
+		lsl.l	d2,d1
+		not.l	d1			; keep the pixels right of the icon
+.left_row:
+		move.l	(a4)+,d6
+		lsl.l	d2,d6
+		or.l	d1,d6
+		and.l	(a0),d6
+		move.l	(a3)+,d0
+		lsl.l	d2,d0
+		or.l	d0,d6
+		move.l	d6,(a0)+
+		dbf	d5,.left_row
+		rts
+
+; a3 = a channel's tail, d7.w = the column's first pixel, a1 = column buffer.
+; Draws the tail's pixels in this column as a 2-pixel line through the
+; icon's middle, and retires a tail that ends before the column.
+; Keeps d4-d7, a0-a3.
+DrawTail:
+		move.w	TL_End(a3),d1
+		sub.w	d7,d1
+		bgt.s	.live
+		move.w	TL_Start(a3),TL_End(a3)	; nothing left to draw
+		rts
+.live:
+		cmpi.w	#8,d1
+		ble.s	.end_in
+		moveq	#8,d1
+.end_in:
+		move.w	TL_Start(a3),d0
+		sub.w	d7,d0
+		bpl.s	.start_in
+		moveq	#0,d0
+.start_in:
+		cmp.w	d1,d0
+		bge.s	.done
+		moveq	#-1,d2
+		lsl.w	#2,d0
+		lsr.l	d0,d2
+		moveq	#-1,d3
+		lsl.w	#2,d1
+		lsr.l	d1,d3
+		not.l	d3
+		and.l	d3,d2			; the line's pixels in this column
+		moveq	#0,d0
+		move.b	TL_Y(a3),d0
+		cmpi.w	#COLUMN_BYTES/4-8,d0
+		bhi.s	.done
+		addq.w	#3,d0
+		lsl.w	#2,d0
+		move.l	a3,d1
+		subi.l	#RAM_Tails,d1
+		lsr.w	#1,d1			; channel * 4
+		lea	ChannelInk(pc),a4
+		move.l	(a4,d1.w),d3
+		and.l	d2,d3
+		not.l	d2
+		move.l	(a1,d0.w),d1
+		and.l	d2,d1
+		or.l	d3,d1
+		move.l	d1,(a1,d0.w)
+		move.l	4(a1,d0.w),d1
+		and.l	d2,d1
+		or.l	d3,d1
+		move.l	d1,4(a1,d0.w)
 .done:
 		rts
 

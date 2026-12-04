@@ -60,7 +60,7 @@ All values are big-endian.
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | Magic `OSDJ` |
-| 4 | 2 | Version, `2` |
+| 4 | 2 | Version, `3` |
 | 6 | 2 | Entry count, at most 99 |
 | 8 | 2 | Entry to play at boot, or `$FFFF` |
 | 16 | 48 × count | Entries |
@@ -87,8 +87,8 @@ and records when each note starts. All values are big-endian.
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 2 | Driver updates per step, 8.8 fixed point, 4.0–16.0 |
-| 2 | 2 | Scroll pixels per driver update, 8.8 (16 pixels per step) |
+| 0 | 2 | Scroll pixels per driver update, 1–4 |
+| 2 | 2 | Reserved, 0 |
 | 4 | 2 | Event count |
 | 6 | 2 | Song length in driver updates |
 | 8 | 8 × count | Events, sorted by frame |
@@ -104,10 +104,16 @@ Each event:
 | 6 | 1 | MIDI note, for the legend |
 | 7 | 1 | Channel: 0–5 FM, 6–8 PSG, 9 noise, 10 DAC |
 
-Each step is two 8-pixel columns: a column for sharp signs, then the notes.
-The front end draws each column in RAM and uploads it during VBlank to one
-of 44 tile slots, so the plane needs no other per-frame updates. Held notes
-draw a line in the channel's colour until they end.
+A note at driver update F has its icon's left edge at pixel `F × speed + 8`
+of the note area, with its sharp sign 6 pixels to the left. The scroll is a
+whole number of pixels per update, so every frame moves the same distance,
+and the icon is centred on the playhead on the update it sounds. The note
+area is a row of 8-pixel tile columns. The front end draws each column in
+RAM, shifting icons, sharps and masks by their pixel offset so an icon can
+straddle two columns, and uploads it during VBlank to one of 44 tile slots.
+At 4 pixels per update it needs a new column every other frame, and it
+uploads at most two in a VBlank. Held notes draw a line in the channel's
+colour from the icon to the pixel where the note ends.
 
 VInt counts driver updates as the driver does. On a PAL console the driver
 updates twice whenever its counter runs down from 5, and VInt does the same,
