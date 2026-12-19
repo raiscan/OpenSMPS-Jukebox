@@ -1,0 +1,34 @@
+{
+  "formatVersion": 5,
+  "name": "Groove / A minor (native loop)",
+  "mode": "S3K",
+  "ticksPerBeat": 24,
+  "voices": [],
+  "envelopes": [
+    {"id": "env-pluck", "name": "Arp pluck", "type": "PSG_VOLUME", "bytes": [0, 1, 2, 3, 4, 5, 6, 131]},
+    {"id": "env-swell", "name": "Pad swell", "type": "PSG_VOLUME", "bytes": [6, 5, 5, 4, 4, 3, 3, 2, 2, 2, 1, 131]},
+    {"id": "env-hat", "name": "Closed hat", "type": "PSG_VOLUME", "bytes": [0, 2, 5, 9, 15, 131]},
+    {"id": "env-open", "name": "Open hat", "type": "PSG_VOLUME", "bytes": [0, 1, 1, 2, 3, 4, 5, 6, 8, 10, 15, 131]}
+  ],
+  "samples": [
+    {"id": "kick", "name": "Swept sine kick", "rate": 12, "pcmBase64": "iZKao6uzusHIztTZ3eHl6Orr7O3s6+ro5eLe2tXQysS+t7CpopqTi4R8dG1mX1hRS0U/OjUwLCglIiAeHBsbGxscHiAiJSgsMDQ4PUJITlNZX2Zscnl/hYySmJ6kqq+0ub7CxsrO0dTW2Nrc3d3e3d3c29rY1tPRzsrHw7+7trKtqKOemZSOiYR+eXRvamVgW1dSTkpGQz88OTY0MjAuLSwrKyoqKyssLS4wMjQ2ODs+QURHS09SVlpeYmdrb3R4fIGFiY2SlpqeoqWprLCztrm8vsDDxcbIycvMzc3Ozs7Ozc3My8rJx8bEwsC+u7m2s7Guq6ekoZ6al5OQjImFgn57d3RxbWpnZGFeW1hVU1BOTElHRkRCQUA+PTw8Ozs6Ojo6Ojs7PD0+P0BBQ0RGSElLTU9SVFZZW15gY2Zoa25xc3Z5fH+BhIeKjI+SlJeZnJ6go6Wnqautr7Cys7W2t7i5uru8vL29vr6+vr6+vb29vLu6urm4t7W0s7Gwrq2rqaempKKgnpyal5WTkY+NioiGhIF/fXt5dnRycG5samhmZWNhX15cW1lYVlVUU1JRUE9OTU1MS0tLSkpKSkpKSkpKS0tMTE1NTk9QUVJTVFVWV1haW11eX2FiZGZnaWpsbnBxc3V2eHp8fX+Bg4SGiImLjY6QkZOUlpeZmpydnp+goqOkpaanqKipqqurrKytra6urq6vr6+vr6+urq6ura2trKyrqqqpqKinpqWko6KhoJ+enZybmZiXlpWTkpGPjo2LiomHhoSDgoB/fnx7enh3dnVzcnFwb21sa2ppaGdmZWRjYmJhYF9fXl1dXFxbW1paWllZWVlZWFhYWFhYWFlZWVlaWlpbW1tcXF1dXl9fYGFhYmNkZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTk5SVlpaXmJmZmpqbnJydnZ6enp+fn6CgoKChoaGhoaGhoaGhoaGhoaGgoKCgn5+fnp6enZ2cnJubmpqZmJiXl5aVlZSTkpKRkI+Pjo2MjIuKiYiHh4aFhIOCgoGAf35+fXx7enp5eHd3dnV0dHNycnFwcG9ubm1tbGxra2pqaWloaGhnZ2dmZmZmZWVlZWVlZWVkZGRkZGRlZWVlZWVlZWZmZmZnZ2doaGhpaWlqamtrbGxtbW5ub29wcHFycnNzdHV1dnZ3eHh5enp7fHx9fn5/f4CBgYKDg4SFhYaGh4iIiYmKiouLjIyNjY6Oj4+QkJGRkZKSkpOTk5SUlJWVlZWVlpaWlpaWlpaXl5eXl5eXl5aWlpaWlpaWlpWVlZWVlJSUlJOTk5KSkpGRkZCQj4+Pjo6NjYyMi4uLioqJiYiIh4eGhoWFhISDg4KBgYCAf39+fn19fHx8e3t6enl5eHh3d3d2dnV1dXR0dHNzcnJycnFxcXBwcHBwb29vb29ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm9vb29vb3BwcHBwcXFxcXJycnNzc3N0dHR1dXV2dnd3d3h4eHl5enp6e3t8fHx9fX5+fn9/gICAgYGCgoKDg4SEhIWFhYaGhoeHh4iIiImJiYqKioqLi4uMjIyMjI2NjY2NjY6Ojo6Ojo6Oj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Ojo6Ojo6Ojo2NjY2NjYyMjIyMi4uLi4qKioqJiYmJiIiIh4eHh4aGhoWFhYSEhIODg4KCgoGBgYGAgIB/f39+fn59fX18fHx8e3t7e3p6enl5eXl4eHh4eHd3d3d3dnZ2dnZ2dXV1dXV1dXV1dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHV1dXV1dXV1dXZ2dnZ2dnZ3d3d3d3h4eHh4eXl5eXp6ent7e3x8fHx9fX19fn5+fn9/f39/f4CAgICAgICBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAgICA"},
+    {"id": "snare", "name": "Noise snare", "rate": 14, "pcmBase64": "kJNccZilXH9hmsSbgtHE9unR687WjYyC5Xmyz3RBoqg2oWYuZGY+mnc4eRxJP3hhJxcujF6RLECbnW9mlqNoYqnKzHph2+TOy6u46OHTuJl5zZ51gbtltHtuWWZ/XT9uqEuPk2E0SH6SIyErQklwcH1SnGSUPFiCcUddZYZlYn2rfLDOhHB3j7ZwhqiR1ZeMq3yIqmmPd6OXn2+FXoVGfDtfOjhoQIMvZ2lhNXRFkm6In2V3nnSOj2F1oKmcqKHBwZltbraxwHLMc5mSxHhmsaB8XoSmmHSkYW1kiEZ6gH9dQWdCOEw+eG2DjUaGfFhJYKR/n5upepyyuJ6WfpmPe4F5wauhe4KvmYOukKWwo3mpo3WlcllZbn5PX49+Q1RubWWHiHZdf2FvUG+McJmMa4ilZ553rbGie6d0lnCCl5+6eHOiioClp5emeW94b5OVim6LbF2Jko1SZVSHd1JjaHdYaomHUFqVcmyTc5WUa2aeZnp2j4qae65zmoF2sJOLdqqBeHd+hqZqfnJ0hH5siH9vXVpccX1xXWFahX2FcGJndZFYb26VaJSXeHuWhZKNipSVgYKidaaPjYaadISLdZ+KepqJbZKCaWaJb2WKa1+PcYZnf2p/iWFnY3preG9tfWiJhoCQfpeXkIxtjJVxj4x2iaSZeICEnIWchXSEnZZ1e5aUhZOJbn16aY6JfGltdWyDdIhfimx9dHx2c2h1fG53hZR4iIGTcnybl52XgoKFl4CNjo2ahIKIe3+Qk5dzeniMkox/iHOBhXmBc4Zjc3JwdoRqgYFxiHNya3KNdnNyi453kXp3lYOBdXd8h4KHeJeAlHZ+doOWeHOWeopyc3WNjnZ4dox/cn9xeH9rbIR2dIGEd2+KbnqLfomKin54dYd3f3eMfouFgnd/d5N7f3iWeniNhYGBdXR+f3iFfH11cop/hm6Ee4Fyd310dXt+hYKJfXF9i3uBhnZ8gneFj3mHjpCAiHl7f32MiIuOhYKAeZJ7j311iISBinSIh311dHuCb3VwdYCBcnhudG9/dHh3c4B3fIN6i4mDjXuKenuOkImKgZCBjoGAfoh4hIR7gIyCgH12g3x0eoF0goR6iHuChnh1c4R8gH90cYh1eX92eoB0eXZ+gIWFg4B9e4p+g4KPgISAf42KhIGFfYeMfHp+iIR3hHmBeIJ3g4aBgISFfn2Agn5+gXh4eH6AeXZ4d4R5fnd5eHmBfoKLhHqLe4J8g4WGiIWJfH5/eXqEeId6eoJ5iIJ+foB8gHp3dnp8hIN0gn53hX+Ed3+HgHuFiHyFf4Z6hoqHgX59f4SIgIqJh4OKe4eFg4CAh3uGeX2Dfn13g3mFf3t4goB3fnl2g3qFfoKAeoSEeoaAeoaDeYGAfnyFf4R8hoCCioZ8gH+GgoSGgYOCfIV8gHqAfXx6eX2AgYN8g3h4en97eoF/gYB9hH5+f4CDhIGDfoB9gYGCg4KCgH9+goGAgYF/gH+BgYCAgICAgIA="}
+  ],
+  "nativeProgram": {
+    "bankBase": 0,
+    "headerOffset": 0,
+    "localVoiceCount": 4,
+    "previewFrames": 1019,
+    "bankBase64": "VgQGAwEzMAAAAFAAAADnAAAAqgEAAA0CAABwAgAAzwIAAAAAmgMAAAAA4QMAAAAAgRiCGIESgQaCGPcAAzAAgRiCGIESgQaCBoIGggz2MADvAOR44MDtQOEA6AD69AC6C4ABvQuAAcERgAe/C4ABvQuAAcEXgAHvAOR44MDtQOEA6AD69ADCEYAHwQuAAb0LgAG6I4ABvQuAAe8A5HjgwO1A4QDoAPr0AMQRgAfBC4ABxAuAAckXgAHIC4ABxAuAAe8A5HjgwO1A4QDoAPr0AMgXgAHGC4ABxAuAAb8XgAHBF4AB9lAA7wHkcODA7UDhAOgA+vQAogv4bgGuBYAHogv4bgGuC4AB7wHkcODA7UDhAOgA+vQAngv4fQGqBYAHngv4fQGqC4AB7wHkcODA7UDhAOgA+vQApQv4jAGxBYAHpQv4jAGxC4AB7wHkcODA7UDhAOgA+vQAoAv4mwGsBYAHoAv4mwGsC4AB9ucAgAGuBYABogWAAakLgAH5gAGqBYABngWAAaULgAH5gAGxBYABpQWAAawLgAH5gAGsBYABoAWAAacLgAH5+PkBsQWADbEFgA2xBYAHsQWAE/j5Aa4FgA2uBYANrgWAB64FgBP4+QG1BYANtQWADbUFgAe1BYAT+PkBsAWADbAFgA2wBYAHsAWAE/aqAe8C5HLgwO1A4QDoAPr0AOCAgBj5+FwCtQWADbUFgA21BYAHtQWAE/hcArEFgA2xBYANsQWAB7EFgBP4XAK4BYANuAWADbgFgAe4BYAT+FwCswWADbMFgA2zBYAHswWAE/YNAu8C5HLgwO1A4QDoAPr0AOBAgBj57wPkcuDA7UDhAOgA+vQAxiOAGc0jgAHvA+Ry4MDtQOEA6AD69ADCI4AZySOAAe8D5HLgwO1A4QDoAPr0AMkjgBnQI4AB7wPkcuDA7UDhAOgA+vQAxCOAGcsjgAH2cALkYO1A4QDoAPr1AfQAogWAAaUFgAGpBYABrgWAAaIF9wAD3gKAAaUFgAGpBYABrgWAAeRg7UDhAOgA+vUB9ACeBYABogWAAaUFgAGqBYABngX3AAMQA4ABogWAAaUFgAGqBYAB5GDtQOEA6AD69QH0AKUFgAGpBYABrAWAAbEFgAGlBfcAA0IDgAGpBYABrAWAAbEFgAHkYO1A4QDoAPr1AfQAoAWAAaQFgAGnBYABrAWAAaAF9wADdAOAAaQFgAGnBYABrAWAAfbPAuRo7UDhAOgA+vUC9ACpXoAC5GjtQOEA6AD69QL0AKVegALkaO1A4QDoAPr1AvQArF6AAuRo7UDhAOgA+vUC9ACnXoAC9poD5G7tQOEA6AD69QP0APPnvQWAB70FgAe9BYAH9QS9BYAH9QO9BYAHvQWAB70FgAe9BYABvQWAAfMA5G7tQOEA6AD69QP0APPnvQX3AAPyA4AHvQWAB70FgAf1BL0FgAf1A70FgAe9BfcAA0QEgAG9BYAB9uEDLAEBAjEfHx8fBgQIBAIBAgEnFycXHoQmiDAAAQEBHx8fHwwICgYCAgICTz9PLxwaJIAHAQIEMR8fHx8KDAwIBAQEBD9fXz+SnKSUBAcBBQIfHx8fDgcOCQADAAQfWh9aIIwqkA==",
+    "envelopeSlots": [
+      {"assetId": "env-pluck", "slot": 1},
+      {"assetId": "env-swell", "slot": 2},
+      {"assetId": "env-hat", "slot": 3},
+      {"assetId": "env-open", "slot": 4}
+    ],
+    "dacSlots": [
+      {"note": 129, "sampleId": "kick", "rate": 12},
+      {"note": 130, "sampleId": "snare", "rate": 14}
+    ]
+  }
+}

@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: MIT
+"""Exercise complete PCM hits at the queue, page and sample clock boundaries."""
+
+from argparse import ArgumentParser
+from math import fsum, sqrt
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ..assemble import assemble
+from ..driver.tools.smpsbuild import Song as Bank, header
+from ..image import PAGE, cartridge, sample_banks
+from ..package import Sample, Song
+from .conformance import build_trace, check_pcm, period, simulate
+from .stress import sine
+
+
+def probe(pcm, rate):
+    bank = Bank()
+    header(bank, None, [("drum", 0, 0)], [], 1, 0)
+    bank.label("drum")
+    # Leave enough room for even the full 32 KiB test to play to the end.
+    bank.db(0x81, 127, 0x80, 127, 0xf2)
+    return Song(f"Rate {rate:02X}, {len(pcm)} bytes", bank.resolve(),
+                samples={0x81: Sample(pcm, rate)})
+
+
+def probes(all_rates=False):
+    # Exhaust the short final-fetch paths, wrap the queue indices and
+    # finish on the very last byte of a page. Non-periodic test values
+    # and the ROM address trace independently identify bad ring reads.
+    for n in (1, 2, 3, 4, 5, 95, 96, 97, 175, 176, 177, 255, 256, 257, 1023, PAGE):
+        yield probe(bytes((i * 31 ^ i >> 3) & 255 for i in range(n)), 12), False
+    rates = range(256) if all_rates else (1, 2, 6, 12, 14, 26, 60, 96, 255, 0)
+    for rate in rates:
+        yield probe(*sine(rate)), True
+
+
+def check(chips, sample, location):
+    start = (location[0] - 1) * PAGE + location[1]
+    if chips.dac != sample.pcm:
+        raise AssertionError(f"PCM differs, got {len(chips.dac)} / {len(sample.pcm)} bytes")
+    if len(chips.addresses) != len(sample.pcm) or any(
+            address != start + i for i, address in enumerate(chips.addresses)):
+        raise AssertionError("PCM source skipped, repeated, or crossed a sample boundary")
+
+
+def timing(times, rate):
+    if len(times) < 2 or any(t1 <= t0 for t0, t1 in zip(times, times[1:])):
+        raise AssertionError("Expected at least two DAC writes in increasing cycle order")
+    nominal = (271 + 26 * (rate or 256)) / 2
+    measured = (times[-1] - times[0]) / (len(times) - 1)
+    # Remove constant pitch error to expose wobble hidden by a good mean.
+    residual = sqrt(fsum(((t - times[0]) - i * measured) ** 2
+                         for i, t in enumerate(times)) / len(times))
+    return measured / nominal, residual
+
+
+def run_batch(tests, trace, rom, front, driver):
+    songs = [song for song, _ in tests]
+    locations, _ = sample_banks(songs)
+    rom.write_bytes(cartridge(front, driver, songs))
+    for pal in (False, True):
+        tv = "PAL" if pal else "NTSC"
+        for entry, (song, tone) in enumerate(tests, 1):
+            sample = song.samples[0x81]
+            frames = 180 if len(sample.pcm) == PAGE else 80 if tone else 12
+            try:
+                chips, _, _ = simulate(trace, rom, entry, frames, pal)
+                check(chips, sample, locations[sample.pcm])
+                if tone:
+                    ratio, jitter = timing(chips.times, sample.rate)
+                    print(f"{tv} {song.name}: {ratio:.4f}x nominal duration, "
+                          f"RMS timing error {jitter:.0f} Z80 clocks after removing drift")
+                    if abs(1 - ratio) > .01:
+                        raise AssertionError("Duration more than 1% off nominal")
+            except AssertionError as exc:
+                yield f"{tv} {song.name}: {exc}"
+
+
+def double_update(trace, rom, front, driver):
+    """Updates 5 and 6 share a V-blank on PAL. Hear both hits in order."""
+    bank = Bank()
+    header(bank, None, [("drum", 0, 0)], [], 1, 0)
+    bank.label("drum")
+    bank.db(0x80, 5, 0x81, 1, 0x82, 1, 0x80, 127, 0xf2)
+    events = [{"frame": 5, "note": 0x81}, {"frame": 6, "note": 0x82}]
+    tail = bytes(range(64))
+    songs = []
+    rates = (1, 12, 60, 0)
+    for rate in rates:
+        for length in (1, 2, 3, 27, 1023):
+            first = bytes(i * 17 & 255 for i in range(length))
+            # With no other active parts, the Z80 has to finish the first
+            # attack outside the track walk. Try both extremes of the new
+            # rate. Using the new clock too early can delay the second hit.
+            for second in rates if length == 1023 else (12,):
+                songs.append(Song(f"Retrigger {length} at {rate:02X} then {second:02X}",
+                                  bank.resolve(), samples={0x81: Sample(first, rate),
+                                                           0x82: Sample(tail, second)}))
+    locations, _ = sample_banks(songs)
+    rom.write_bytes(cartridge(front, driver, songs))
+    for pal in (False, True):
+        durations = {}
+        for entry, song in enumerate(songs, 1):
+            chips, _, _ = simulate(trace, rom, entry, 12, pal)
+            if check_pcm(song, locations, chips, events, pal, 10, report=False):
+                raise AssertionError(f"{song.name} dropped or delayed an attack (PAL={pal})")
+            if not chips.dac.endswith(tail):
+                raise AssertionError(f"{song.name} truncated the second hit (PAL={pal})")
+            if pal:
+                first = song.samples[0x81]
+                n = len(chips.dac) - len(tail)
+                # The player reserves about 1/8 of a PAL frame for this hit.
+                clocks = (271 + 26 * (first.rate or 256)) / 2
+                if n < min(len(first.pcm), int(period(True) / (8 * clocks))):
+                    raise AssertionError(f"{song.name} lost part of the first attack")
+                elapsed = chips.times[n - 1] - chips.times[0]
+                baseline = durations.setdefault(first, elapsed)
+                if abs(elapsed - baseline) > clocks:
+                    raise AssertionError(f"{song.name} changed the first hit by over a sample period")
+    return len(songs) * 2
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--chips", type=Path, required=True, help="Directory containing z80.h")
+    parser.add_argument("--all-rates", action="store_true", help="Check all 256 rate bytes in both regions")
+    args = parser.parse_args()
+    tests = list(probes(args.all_rates))
+    front, driver = assemble(False), assemble()
+    with TemporaryDirectory(prefix="opensmps-pcm-") as directory:
+        work = Path(directory)
+        trace = build_trace(args.chips, work)
+        rom = work / "probes.bin"
+        failures = []
+        # One ROM has 99 menu slots and needs one 32 KiB music bank per song.
+        for first in range(0, len(tests), 80):
+            failures.extend(run_batch(tests[first:first + 80], trace, rom, front, driver))
+        if failures:
+            raise SystemExit("\n".join(failures))
+        pairs = double_update(trace, rom, front, driver)
+        print(f"{len(tests)*2} complete hits and {pairs} retrigger pairs verified")
+
+
+if __name__ == "__main__":
+    main()

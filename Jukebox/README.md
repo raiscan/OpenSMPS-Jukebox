@@ -1,5 +1,9 @@
 # OpenSMPS-Deck jukebox front end
 
+This page covers the S&K build. To use the same controls and note
+display with the independent Z80 player, see the
+[standalone guide](../standalone/README.md).
+
 A small Mega Drive program that boots to a song list and plays songs on the
 Sonic & Knuckles Z80 sound driver. While a song plays, a Mario Paint-style
 note view scrolls the song's notes past a playhead. [OpenSMPS-Deck](https://github.com/raiscan/open-smps-deck)

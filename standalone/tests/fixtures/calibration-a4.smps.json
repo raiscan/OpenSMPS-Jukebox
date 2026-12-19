@@ -1,0 +1,258 @@
+{
+  "formatVersion": 4,
+  "name": "Calibration / A4 on each channel",
+  "mode": "S3K",
+  "ticksPerBeat": 60,
+  "tempo": 0,
+  "voices": [
+    {"id": "voice-sine", "name": "Sine probe", "bytes": [0, 1, 1, 1, 1, 31, 31, 31, 31, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 15, 15, 127, 127, 127, 128]}
+  ],
+  "sequences": [
+    {
+      "id": "probe-00",
+      "name": "FM1 centre",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 127,
+      "notes": [
+        {"id": "probe-00-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-01",
+      "name": "FM2 centre",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 127,
+      "notes": [
+        {"id": "probe-01-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-02",
+      "name": "FM3 centre",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 127,
+      "notes": [
+        {"id": "probe-02-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-03",
+      "name": "FM4 centre",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 127,
+      "notes": [
+        {"id": "probe-03-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-04",
+      "name": "FM5 centre",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 127,
+      "notes": [
+        {"id": "probe-04-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-05",
+      "name": "PSG1",
+      "type": "PSG",
+      "lengthTicks": 90,
+      "voiceId": null,
+      "volume": 127,
+      "notes": [
+        {"id": "probe-05-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-06",
+      "name": "PSG2",
+      "type": "PSG",
+      "lengthTicks": 90,
+      "voiceId": null,
+      "volume": 127,
+      "notes": [
+        {"id": "probe-06-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-07",
+      "name": "PSG3 tone",
+      "type": "PSG",
+      "lengthTicks": 90,
+      "voiceId": null,
+      "volume": 127,
+      "notes": [
+        {"id": "probe-07-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-08",
+      "name": "FM1 left",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 127,
+      "notes": [
+        {"id": "probe-08-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [
+        {"id": "probe-08-c0", "tick": 0, "command": "PAN", "arguments": [128]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-09",
+      "name": "FM1 right",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 127,
+      "notes": [
+        {"id": "probe-09-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [
+        {"id": "probe-09-c0", "tick": 0, "command": "PAN", "arguments": [64]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-10",
+      "name": "FM1 volume 96",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 96,
+      "notes": [
+        {"id": "probe-10-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-11",
+      "name": "FM1 volume 64",
+      "type": "FM",
+      "lengthTicks": 90,
+      "voiceId": "voice-sine",
+      "volume": 64,
+      "notes": [
+        {"id": "probe-11-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-12",
+      "name": "PSG1 volume 96",
+      "type": "PSG",
+      "lengthTicks": 90,
+      "voiceId": null,
+      "volume": 96,
+      "notes": [
+        {"id": "probe-12-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "probe-13",
+      "name": "PSG1 volume 64",
+      "type": "PSG",
+      "lengthTicks": 90,
+      "voiceId": null,
+      "volume": 64,
+      "notes": [
+        {"id": "probe-13-n0", "tick": 0, "duration": 60, "pitch": 69}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    }
+  ],
+  "clips": [
+    {"id": "clip-00", "sequenceId": "probe-00", "lane": "FM1", "startTick": 0, "lengthTicks": 90},
+    {"id": "clip-01", "sequenceId": "probe-01", "lane": "FM2", "startTick": 90, "lengthTicks": 90},
+    {"id": "clip-02", "sequenceId": "probe-02", "lane": "FM3", "startTick": 180, "lengthTicks": 90},
+    {"id": "clip-03", "sequenceId": "probe-03", "lane": "FM4", "startTick": 270, "lengthTicks": 90},
+    {"id": "clip-04", "sequenceId": "probe-04", "lane": "FM5", "startTick": 360, "lengthTicks": 90},
+    {"id": "clip-05", "sequenceId": "probe-05", "lane": "PSG1", "startTick": 450, "lengthTicks": 90},
+    {"id": "clip-06", "sequenceId": "probe-06", "lane": "PSG2", "startTick": 540, "lengthTicks": 90},
+    {"id": "clip-07", "sequenceId": "probe-07", "lane": "PSG3", "startTick": 630, "lengthTicks": 90},
+    {"id": "clip-08", "sequenceId": "probe-08", "lane": "FM1", "startTick": 720, "lengthTicks": 90},
+    {"id": "clip-09", "sequenceId": "probe-09", "lane": "FM1", "startTick": 810, "lengthTicks": 90},
+    {"id": "clip-10", "sequenceId": "probe-10", "lane": "FM1", "startTick": 900, "lengthTicks": 90},
+    {"id": "clip-11", "sequenceId": "probe-11", "lane": "FM1", "startTick": 990, "lengthTicks": 90},
+    {"id": "clip-12", "sequenceId": "probe-12", "lane": "PSG1", "startTick": 1080, "lengthTicks": 90},
+    {"id": "clip-13", "sequenceId": "probe-13", "lane": "PSG1", "startTick": 1170, "lengthTicks": 90}
+  ],
+  "envelopes": [],
+  "samples": []
+}
