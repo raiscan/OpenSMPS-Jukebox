@@ -1,5 +1,82 @@
 # How much can the Z80 get through in one frame?
 
+## Two chords in one PAL frame
+
+**r5 passed all 36 original runs and eight more with changes to the
+music.** Try `spacing-1` if you want to hear what that entails. Every
+tick, all five FM instruments change, with fresh levels and panning.
+All three PSG parts restart and the drums alternate between a kick
+and a snare. On PAL the Z80 has to do that twice on frames 5, 10 and 15.
+
+Here's the same PAL song on the [r4 player](https://github.com/raiscan/OpenSMPS-Jukebox/tree/9fb5688540a4539f2f75e16b9d29d56a6890564c/standalone/driver)
+and on r5. The CPU test gives both players 71,364 clocks per frame,
+90 clocks of YM busy time and repeating cartridge read waits of 3, 3
+and 4 clocks. Each start is timed from the beginning of the frame it
+was meant to play in. A missing or extra attack fails the comparison too.
+
+| On the one-tick chord test | r4 | r5 |
+| --- | ---: | ---: |
+| FM key-ons in the right frame | 102/120 | 120/120 |
+| Noise restarts in the right frame | 15/24 | 24/24 |
+| Drum starts in the right frame | 15/24 | 24/24 |
+| Latest first byte of a drum, in Z80 clocks | 106,718 | 62,812 |
+| PCM bytes played | 2,079 | 3,559 |
+| PCM bytes skipped inside a hit | 0 | 0 |
+
+The second drum now starts with **8,552 clocks to spare** on the
+busiest frame. In r4 we spent time playing the first drum before
+starting work on the next chord. In r5 the player saves that attack
+in RAM and plays it between groups of instrument writes. It also does
+less work on repeated settings. The [driver notes](../driver/README.md#timing)
+explain which writes can be left out. The music and the original
+eighteen test projects are unchanged.
+
+### What if the instruments are different?
+
+The four voices in the exercise have identical attack rates. The PSG
+parts also keep playing the same pitches. We changed those details
+and the sample rate to see how much the result depended on the song.
+
+| PAL variation | Latest drum start | Clocks left |
+| --- | ---: | ---: |
+| Move the three PSG pitches every tick | 65,430 | 5,934 |
+| Change the fourth operator's attack rate on every new patch | 64,586 | 6,778 |
+| Play the snare at the fastest rate, `01` | 66,648 | 4,716 |
+| All three together | 71,122 | 242 |
+
+That last result is very close. With a fixed four extra clocks on
+every cartridge read the combined test still passed. At five, three
+PAL drum starts were late. The original 36 runs still passed at seven.
+With the extra waits removed all 44 passed the same chip timing checks.
+These are sensitivity tests. They don't model every way a game or a VDP
+transfer can hold up the bus.
+
+### Does it keep up with the display running?
+
+In instrumented BlastEm, all 3,540 FM attacks across the 44 full
+cartridge runs landed in the expected video frames relative to the
+first FM1 attack. We also checked the five one-tick PAL runs against
+the kick and snare bytes and the noise writes. Each had 24 on-time
+drum starts and 24 noise restarts. In the original exercise the shortest
+drum lasted 29 bytes. In the combined test one got just six bytes
+before the next hit. There's still only one DAC.
+
+The six percussion runs in the table below played 456,127 PCM bytes
+on r5, with no holes. All 544 complete samples and 64 retrigger pairs
+passed. The 512 one-second tones lasted 0.9925 to 1.0026 times their
+nominal duration. Median RMS timing error after removing drift was
+about 2,637 clocks, up from 2,380 in r4. The worst was 7,813 clocks
+on NTSC at rate `E3`. A better attack time doesn't guarantee a steadier
+pitch between attacks.
+
+The [test guide](README.md#find-the-first-late-note) gives the commands.
+The 8 KiB r5 image has SHA-256
+`b6c50657da14419be04dd514b02de3314db226b2be2bca8aa717105204b894d3`.
+All of these measurements are from emulation. We haven't tested on a
+physical Mega Drive.
+
+## Earlier measurements with r3 and r4
+
 Try playing a kick on its own, then on the first note of a big chord.
 Both kicks can start on the right frame and still sound different.
 The original OpenSMPS player (r3) held the DAC at its last value while
@@ -51,7 +128,7 @@ error across the 512 tones was 2,380 Z80 clocks, about 0.7 ms. The worst
 was 9,595 clocks at rate `E0` on PAL. A short drum and a sustained note
 are quite different tests of a sample player.
 
-## Where it runs out of time
+## Where r4 ran out of time
 
 The [load sweep](stress.py) compares the assembled program with the
 [reference interpreter](../spec/README.md) on each display frame. We
@@ -93,7 +170,7 @@ cost much more.
 ## The same scores on the S&K driver
 
 For this comparison we built each of the 18 songs twice using Deck.
-One cartridge uses OpenSMPS. The other uses the original game driver
+One cartridge uses OpenSMPS r4. The other uses the original game driver
 from a locally supplied locked-on S3K ROM. We logged the sound ports
 in BlastEm, with the 68000, display and Z80 running together. No game
 code or game audio is needed to repeat the standalone half.

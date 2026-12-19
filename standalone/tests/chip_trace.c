@@ -57,7 +57,10 @@ int main(int argc, char **argv) {
     // address through RAM even when the song bank has since been selected.
     unsigned cached_source[256] = {0};
     int period = 228 * (pal ? 313 : 262);
-    int wait = 0, reads = 0, acks = 0;
+    int wait = 0, acks = 0;
+#ifndef ROM_WAIT
+    int reads = 0;
+#endif
     int64_t busy = -1, address_safe = -1, data_safe = -1;
     // A scanline of INT per VBlank. Approximate the extra bus time of a
     // cartridge read with a sequence of 3, 3, 4 cycles. This is a timing
@@ -94,7 +97,11 @@ int main(int argc, char **argv) {
                     require(location < size, "ROM read out of range");
                     value = rom[location];
                     last_read = location;
+#ifdef ROM_WAIT
+                    wait = ROM_WAIT;  // optional fixed-delay experiment
+#else
                     wait = 3 + (++reads % 3 == 0);
+#endif
                 } else require(false, "unexpected Z80 read");
                 Z80_SET_DATA(pins, value);
             } else if (pins & Z80_WR) {

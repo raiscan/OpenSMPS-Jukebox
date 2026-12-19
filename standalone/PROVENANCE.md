@@ -54,6 +54,16 @@ paths in the new assembly. We checked the changes against the same music
 and timed deliberate overloads. The [results](tests/RESULTS.md) include
 where that still goes wrong.
 
+In r4 the one-tick chord test still had nine late drum starts on PAL.
+Astra profiled the two music updates that share every fifth V-blank.
+The first drum was taking time away from the second chord. In r5 the
+Z80 queues that first attack and feeds it to the DAC between instrument
+writes. The player also prepares voice addresses and sample clocks at
+boot and reuses unchanged operator and PSG settings. We kept the original
+18 tests and added four variations, a count of actual noise restarts
+and a way to vary the cost of cartridge reads. The [r5 results](tests/RESULTS.md)
+include the first late hit under the extra load.
+
 For a separate comparison we ran the same synthetic songs through the
 existing jukebox exporter with a locally supplied game ROM. The
 [emulator probe](tests/log_ports.c) observes sound writes and their times.

@@ -204,7 +204,9 @@ int main(int argc, char **argv) {
 		z80_step(&z, t < int_until);
 		if (prof_vb >= 0 && (long)vblanks == start + prof_vb) prof[pc0] += now(&z) - t0;
 		if (z.bad_opcode) { fprintf(stderr, "unsupported opcode at %04X\n", z.bad_pc); status = 3; break; }
-		if (z.sp < 0x1E80 && z.sp > 0x0100) { fprintf(stderr, "stack overflow sp=%04X pc=%04X\n", z.sp, z.pc); status = 4; break; }
+		/* The voice address index ends at 1EEFh. The stack gets the
+		   256 bytes below the mailbox, as checked by the assembler. */
+		if (z.sp < 0x1EF0 && z.sp > 0x0100) { fprintf(stderr, "stack overflow sp=%04X pc=%04X\n", z.sp, z.pc); status = 4; break; }
 	}
 	if (logp) {
 		FILE *lf = fopen(logp, "w");

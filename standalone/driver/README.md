@@ -5,7 +5,7 @@ An independently written Mega Drive Z80 music driver for the S3K dialect of
 SMPS Z80 Type 2 music that OpenSMPS-Deck exports. It runs from an
 8192-byte Z80 RAM image and follows the host contract in
 [host.md](../spec/host.md) and the format in [music.md](../spec/music.md).
-The image identifies itself as `OpenSMPS Z80 r4` at `0010h`.
+The image identifies itself as `OpenSMPS Z80 r5` at `0010h`.
 
 It was written from those two documents, public YM2612, SN76489 and Z80
 documentation, and black-box runs of the spec oracle. No other driver's
@@ -32,22 +32,36 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 
 | Range | Use |
 | --- | --- |
-| `0000h`–`1AFFh` | Code and tables. `CodeEnd` is the first spare byte in the listing |
-| `1B00h`–`1BFFh` | Page-aligned ring of upcoming PCM bytes |
+| `0000h`–`18FFh` | Resident code and tables. `CodeEnd` is the first spare byte in the listing |
+| `1900h`–`1AFFh` | Voice preload and chip initialisation at boot, then 256 sample rate targets |
+| `1B00h`–`1BFFh` | Rate table builder at boot, then a page-aligned ring of upcoming PCM bytes |
 | `1C00h`–`1EB3h` | Nine track records of 72 bytes each, followed by globals |
-| `1EB4h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
+| `1EB4h`–`1EEFh` | Addresses of the first 30 FM voices. Larger IDs still use the full address calculation |
+| `1EF0h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
 Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
-and a short service routine, `PcmDispatch` selects the pacing path, and
-the streaming loop patches its waits and tick comparisons. The interrupt
-handler counts ticks without touching the YM address latch or the ring.
+and a short service routine, `PcmDispatch` selects the pacing path and the
+streaming loop patches its waits and tick comparisons. `SetDivider` sets
+the target of `ParseSetDur` so that divider 1 bypasses the multiply. The
+interrupt handler counts ticks without touching the YM address latch or
+the ring.
+
+**Reload the whole image before a hardware reset.** The 68000 front end
+already does this for each selection. During the eight quiet frames
+`BuildRates` reuses the space occupied by the boot routines. In order
+`01` through `FF`, then `00` (256), it writes little-endian words of
+`floor(frame clocks × 128 / (271 + 26 × rate))`. Each gives the target
+number of bytes per frame in units of 1/64 byte. The first PCM transfer
+can then overwrite `BuildRates` itself. An ordinary stop and play on the
+same region needs no reset.
 
 ## Host protocol
 
 - **Boot.** Clears work RAM, initialises both chips (LFO off, timers off,
   `B4`–`B6` = `C0` on both parts, every key off, `80`–`8F` = `FF`, TL = `7F`,
-  DAC off, PSG silent), then preloads voices (below) and enables interrupts.
+  DAC off, PSG silent), then preloads voices, builds the rate table and
+  enables interrupts.
 - **Preload.** If `1FF3` holds a window address (bit 15 set), the driver
   selects the music bank and, for header FM entries FM1..FM5, follows leading
   coordination flags (at most 16, through `F6` jumps and `F8` calls) to the
@@ -135,7 +149,7 @@ and how much work each track does.
 
 These follow music.md and were confirmed with oracle probes:
 
-- PSG attack applies only a plain `env[0]` and always writes the volume. A
+- PSG attack applies only a plain `env[0]` and restores the attack level. A
   tie steps the envelope. With no envelope the level is not added.
   `F5 00` and PSG `EF 00` clear the level.
 - A PSG volume sum of `20h` or more writes a byte that lands in another
@@ -165,6 +179,11 @@ The raw write stream differs in a few places.
   an `EF` runs, Deck shortens its tail for about 1 ms and this driver does
   not. `EE` makes every FM channel forget its voice and frequency, so later
   writes are not skipped.
+- When changing voices on a channel that's still keyed on, the new
+  release rates will be in place before key-off. The player omits the
+  four temporary maximum-release writes in this case. After a rest,
+  note fill or direct YM write it sends all four. Chip writes within a
+  frame can be audible, particularly during a change of instrument.
 - A fresh image is not cleared or silenced again on play.
 - The DAC clock runs in software. Music commands can delay a write or the
   first byte of a new hit, even when every sample byte arrives in order.
@@ -183,18 +202,29 @@ The raw write stream differs in a few places.
 
 ## Timing
 
-A voice upload needs 30 YM writes. At boot the player prepares the first
-voices. During play it combines adjacent volume and pan commands with a
-patch upload, caches unchanged chip state and only refreshes the channels
-that still need the new fade level. Changing the PSG3 frequency can change
-the noise even when the tone is inaudible. Invalidate both caches when a
-command can change that relationship.
+A full voice upload needs 30 YM writes. At boot the player prepares the
+first voices. During play it combines adjacent volume and pan commands
+with a patch upload. The four attack rate and key scale bytes often
+match between instruments. Compare them in stored slot order and write
+from the first difference onwards. The old address stays valid because
+we're reading from the same music bank. `EE` invalidates it on every FM
+channel. With four matching rates and a keyed channel, 22 writes suffice.
+
+`ParseFM` and `ParsePSG` read common clip settings directly. At the first
+unrecognised command they resume the full decoder with the remaining
+flag budget. On PSG a one-tick note at divider 1 can reuse the previous
+attack when its local settings match byte for byte. The pitch can still
+change. A sustain, tie, fade, modulation, divider change or invalid cache
+forces a fresh decode. A repeated `F3` still has to restart the noise
+shift register. PSG3 can clock it even with the tone turned down.
 
 For a run of four operator writes the Z80 spends a known number of
 clocks between stores. Even with no cartridge waits, the release loop
-leaves 94 clocks from one data byte to the next. `FMWrite4Ops` leaves
-104 clocks, or 97 on the last operator. Its calls do some of the waiting.
-Inlining them would make that path too fast. For the timing background,
+leaves 94 clocks from one data byte to the next. `FMWrite4Ops` allows
+at least 90. `FMWriteOp` takes 66 clocks, plus 17 for the call and
+7 to change the register number. Inlining the call would make that
+path too fast. Even the load via B on the key-off path contributes to
+the 91 clocks after a DAC write. For the timing background,
 see [Kabuto's hardware notes](https://plutiedev.com/mirror/kabuto-hardware-notes).
 The [CPU test](../tests/chip_trace.c) checks for at least 90 clocks
 between data writes, 38 from an operator write to a new register select
@@ -238,10 +268,14 @@ every DAC byte would leave very little time to play it.
 6. On a PAL double update or after a late frame, the next DAC note
    can arrive while the previous hit is still waiting for its first
    byte. `DacRetrigger` detects this after the parser returns. `DacPrime`
-   uses the ordinary loop for roughly an eighth of a frame, restores
-   the song bank, then lets the new hit take over. It redirects the two
-   long-sample jumps through a length check just for that burst. Holds
-   and rests leave the running sample alone.
+   puts roughly an eighth of a frame of the first hit at the end of
+   the ring, up to 61 bytes or the end of the sample. While preparing
+   the next chord the Z80 plays that queue at the outgoing rate. When
+   the read index wraps to zero the queue is empty and both cursors
+   are ready for the next hit. With few tracks, `DacRun` has to drain
+   the remainder first. `HeadDelay` preserves the outgoing delay even
+   if the second hit has a completely different rate. Holds and rests
+   leave the running sample alone.
 
 This trades some Z80 time for continuity. You can still exhaust the
 buffer or run out of time in a frame. The [load sweep](../tests/RESULTS.md)

@@ -10,7 +10,7 @@ from ..assemble import assemble
 from ..driver.tools.smpsbuild import Song as Bank, header
 from ..image import PAGE, cartridge, sample_banks
 from ..package import Sample, Song
-from .conformance import build_trace, check_pcm, simulate
+from .conformance import build_trace, check_pcm, period, simulate
 from .stress import sine
 
 
@@ -86,20 +86,38 @@ def double_update(trace, rom, front, driver):
     events = [{"frame": 5, "note": 0x81}, {"frame": 6, "note": 0x82}]
     tail = bytes(range(64))
     songs = []
-    for rate in (1, 12, 60, 0):
+    rates = (1, 12, 60, 0)
+    for rate in rates:
         for length in (1, 2, 3, 27, 1023):
             first = bytes(i * 17 & 255 for i in range(length))
-            songs.append(Song(f"Retrigger {length} at {rate:02X}", bank.resolve(),
-                              samples={0x81: Sample(first, rate), 0x82: Sample(tail, 12)}))
+            # With no other active parts, the Z80 has to finish the first
+            # attack outside the track walk. Try both extremes of the new
+            # rate. Using the new clock too early can delay the second hit.
+            for second in rates if length == 1023 else (12,):
+                songs.append(Song(f"Retrigger {length} at {rate:02X} then {second:02X}",
+                                  bank.resolve(), samples={0x81: Sample(first, rate),
+                                                           0x82: Sample(tail, second)}))
     locations, _ = sample_banks(songs)
     rom.write_bytes(cartridge(front, driver, songs))
     for pal in (False, True):
+        durations = {}
         for entry, song in enumerate(songs, 1):
             chips, _, _ = simulate(trace, rom, entry, 12, pal)
             if check_pcm(song, locations, chips, events, pal, 10, report=False):
                 raise AssertionError(f"{song.name} dropped or delayed an attack (PAL={pal})")
             if not chips.dac.endswith(tail):
                 raise AssertionError(f"{song.name} truncated the second hit (PAL={pal})")
+            if pal:
+                first = song.samples[0x81]
+                n = len(chips.dac) - len(tail)
+                # The player reserves about 1/8 of a PAL frame for this hit.
+                clocks = (271 + 26 * (first.rate or 256)) / 2
+                if n < min(len(first.pcm), int(period(True) / (8 * clocks))):
+                    raise AssertionError(f"{song.name} lost part of the first attack")
+                elapsed = chips.times[n - 1] - chips.times[0]
+                baseline = durations.setdefault(first, elapsed)
+                if abs(elapsed - baseline) > clocks:
+                    raise AssertionError(f"{song.name} changed the first hit by over a sample period")
     return len(songs) * 2
 
 

@@ -86,6 +86,7 @@ cartridge, runs the CPU and records chip writes with their frame and cycle.
   SSG-EG settings, pitch and pan
 - Pitch, pan and levels throughout each sustained note
 - Audible PSG and noise state, including the pitch of PSG3 when it clocks the noise
+- Each noise restart in order, even if two identical writes land in the same PAL frame
 - DAC starts, sample addresses and the value of each PCM byte actually written
 - Missed interrupts, late updates and driver errors
 
@@ -103,6 +104,9 @@ A drum can interrupt another. The trace follows cartridge addresses
 through the buffer so it can tell two identical sample bytes apart. It
 checks each hit from the first byte to the last one heard, even if the
 next hit cuts it short. The test reports gaps between writes in Z80 clocks.
+When the hit list is intact it also reports the latest start relative to
+the **requested** frame. A hit 12 clocks into the next PAL frame is 71,376
+clocks from its target, so a missed deadline can't look like an early start.
 Only hits reaching their final byte count towards the median duration.
 
 ### Check the sample clock and the ends of the banks
@@ -121,8 +125,11 @@ helps pick out a wavering pitch even when the average speed looks fine.
 The second command tries every rate byte, including the slowest one at
 `00`. Both commands run the test in PAL and NTSC. They also put two
 drums on consecutive updates 5 and 6, where PAL has to start both
-within one display frame. These 40 pairs cover short and long first
-hits at four rates. The second hit has to reach its final byte.
+within one display frame. These 64 pairs cover short and long first
+hits at four rates. On PAL the first hit must play at least an eighth
+of a frame's worth of whole bytes, up to its actual length. Changing
+the second drum's rate must leave the first drum's timing within one
+sample period. The second hit has to reach its final byte.
 
 ## Change all five voices at once
 
@@ -146,9 +153,9 @@ at a time and check the FM and drum timing during the first second. That
 catches the case where the fade sends all the volume writes a second time
 and the drum slips into the next frame.
 
-To repeat the r4 measurements in [the drum table](RESULTS.md#what-happened-to-the-drums)
-use the same chord project and two more songs. Set `OLD` to an r3 Z80
-image and add `--baseline-driver "$OLD"` in place of `--fade-sweep`
+To compare with [the drum table](RESULTS.md#what-happened-to-the-drums)
+use the same chord project and two more songs. Set `OLD` to the earlier
+Z80 image and add `--baseline-driver "$OLD"` in place of `--fade-sweep`
 when measuring that version.
 
 ```sh
@@ -164,16 +171,41 @@ done
 
 Run the same load with progressively more patch changes, less time between
 chords, more commands per note, or one sustained PCM tone under the chords.
-Each line of the sweep describes a separate song in one region. Failed
-deadlines are part of this experiment. Check `matched` in the JSON, as the
-command runs through to the end even when a note is late.
+Each line of the sweep describes a separate song in one region. The
+default set has 18 songs. Add `--variants` to include four more and
+`--require-match` to exit with a failure after reporting all the results
+if any timing or playback check fails.
 
 ```sh
-python3 -m standalone.tests.stress --sweep "$CHIPS" > sweep.jsonl
+python3 -m standalone.tests.stress --sweep "$CHIPS" --require-match > sweep.jsonl
+python3 -m standalone.tests.stress --sweep "$CHIPS" --variants --require-match > expanded.jsonl
 python3 -m standalone.tests.stress --generate "$work/songs"
 ```
 
-The second command saves the same songs as small native Deck projects. To
+In `spacing-1`, every tick brings a different patch on each FM part
+and another kick or snare. PAL has to play two of these chords on
+frames 5, 10 and 15. The extra songs move all three PSG pitches,
+change the last operator's attack rate, use the fastest snare rate,
+then try all three together. The first 18 files keep their order and
+contents. Add `--variants` to both `--generate` and `--benchmark` to
+include the extra four on the emulator too.
+
+Try adding `--rom-wait 0` to the expanded sweep. That removes the extra
+bus waits and exposes writes that reach the YM too quickly. Try
+`--rom-wait 5` to see what happens with five extra clocks on every
+cartridge read. These override the normal repeating 3, 3, 4 pattern.
+The chip timing checks and display deadlines stay the same.
+
+To compare a previous build directly, run the following with `OLD` set
+to its assembled image. The r4 run should exit with a timing failure.
+
+```sh
+python3 -m standalone.tests.conformance --chips "$CHIPS" --pal \
+  --baseline-driver "$OLD" "$work/songs/spacing-1.smps.json"
+python3 -m standalone.tests.conformance --chips "$CHIPS" --pal "$work/songs/spacing-1.smps.json"
+```
+
+The generator saves each song as a small native Deck project. To
 compare two real cartridge builds, run this from the repository root with
 a version of Deck that includes the standalone exporter. The second build
 is optional and needs your own supported ROM. Keep it and the resulting
@@ -210,9 +242,11 @@ fi
 ```
 
 Each run loads a trusted local core in a fresh process. The probe observes
-the sound ports for 420 video frames. The report gives the FM attack count,
-the time from the first FM1 key-on to the last relative to the score, the
-largest spread within a chord, and DAC writes. The two tone tests also
+the sound ports for 420 video frames. If every part has the expected
+number of attacks, `fm_frame_misses` counts individual key-ons outside
+their expected video frame relative to the first FM1 attack. The report
+also gives the time from the first FM1 key-on to the last relative to the
+score, the largest spread within a chord and DAC writes. The two tone tests
 report their duration relative to the original PCM and the gaps between
 writes. The two drivers encode the samples differently. Compare the timing
 of those tones, leaving the byte-by-byte check to the standalone trace.

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from standalone.package import Sample, Song, read_native
 from standalone.spec.oracle import SongBundle, SpecOracle, build_synthetic_stimuli
@@ -14,7 +15,7 @@ from standalone.music import prepare
 from standalone.tests.conformance import Chips, PSG, check_pcm, period, reference
 from standalone.tests.patch_changes import chord_project
 from standalone.tests.pcm import timing
-from standalone.tests.stress import Case, measure
+from standalone.tests.stress import Case, cases, main as stress_main, measure
 
 
 class TraceTests(unittest.TestCase):
@@ -35,19 +36,71 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(row["attacks"], 10)
         self.assertEqual(row["fm1_target"], 5)
         self.assertEqual(row["fm1_drift"], 0)
+        self.assertEqual(row["fm_frame_misses"], 0)
+        # FM1 can keep perfect time while the last operator lands late.
+        frame, cycle, reg, value = events[-1]
+        events[-1] = (frame + 1, cycle + clocks, reg, value)
+        self.assertEqual(measure(case, events, True)["fm_frame_misses"], 1)
         self.assertNotIn("fm1_drift", measure(case, events[:-1], True))
         with self.assertRaisesRegex(ValueError, "clock moved backwards"):
             measure(case, events + events, True)
+
+    def test_variants_keep_the_original_songs_and_exercise_the_fast_paths(self):
+        original = list(cases())
+        extended = list(cases(variants=True))
+        self.assertEqual(len(original), 18)
+        self.assertEqual(extended[:18], original)
+        self.assertEqual(original[10], Case("spacing-1", 5, 1, 24))
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch) / "probe.smps.json"
+            for case in [original[10], *extended[18:]]:
+                with self.subTest(name=case.name):
+                    path.write_text(json.dumps(case.make()), encoding="utf-8")
+                    song = read_native(path)
+                    keys, psg, _, drums, resets = reference(song, prepare(song), 25)
+                    self.assertEqual(len(keys), 120)
+                    self.assertEqual(resets, [(i, 7) for i in range(24)])
+                    self.assertEqual([e["note"] for e in drums], [129, 130] * 12)
+                    self.assertEqual(song.samples[130].rate == 1,
+                                     case.name in ("fast-snare", "combined"))
+                    moving = case.name in ("moving-psg", "combined")
+                    for voice in (0, 1, 3):
+                        self.assertEqual(psg[0][voice] != psg[1][voice], moving)
+                    attacks = [bytes.fromhex(keys[i, 0][3])[5:9] for i in range(24)]
+                    self.assertEqual({x[:3] for x in attacks}, {b"\x1f" * 3})
+                    self.assertEqual(len(set(attacks)), 4 if case.name in
+                                     ("vary-attack", "combined") else 1)
+
+    def test_strict_sweep_finishes_before_reporting_a_failed_case(self):
+        rows = [dict(name="busy", region="PAL", matched=False),
+                dict(name="quiet", region="NTSC", matched=True)]
+        argv = ["stress", "--sweep", "chips", "--require-match", "--rom-wait", "0"]
+        with patch("sys.argv", argv), patch("standalone.tests.stress.sweep", return_value=rows) as run:
+            with redirect_stdout(StringIO()) as report, self.assertRaisesRegex(SystemExit, "busy .*PAL"):
+                stress_main()
+            run.assert_called_once_with(Path("chips"), False, 0)
+        self.assertEqual([json.loads(line) for line in report.getvalue().splitlines()], rows)
+
+    def test_late_hit_is_timed_from_the_requested_frame(self):
+        chips = Chips()
+        chips.write(5, 0x2B, 0x80)
+        chips.write(6, 0x2A, 65, 6 * period(True) + 12, 7 * 32768)
+        song = Song("Late", b"", samples={129: Sample(b"A", 12)})
+        with redirect_stdout(StringIO()) as report:
+            errors = check_pcm(song, {b"A": (7, 0x8000)}, chips, [{"frame": 6, "note": 129}], True, 7)
+        self.assertGreater(errors, 0)
+        self.assertIn("clock 71376 of 71364, 1 late, 0 early", report.getvalue())
 
     def test_chord_stress_resets_every_voice_and_alternates_the_drums(self):
         with TemporaryDirectory() as scratch:
             path = Path(scratch) / "changes.smps.json"
             path.write_text(json.dumps(chord_project()), encoding="utf-8")
             song = read_native(path)
-        keys, psg, _, drums = reference(song, prepare(song), 145)
+        keys, psg, _, drums, resets = reference(song, prepare(song), 145)
         beats = list(range(0, 144, 12))
         self.assertEqual([e["frame"] for e in drums], beats)
         self.assertEqual([e["note"] for e in drums], [129, 130] * 6)
+        self.assertEqual(resets, [(f, 7) for f in beats])
         self.assertEqual(len(keys), 60)
         for ch in (0, 1, 2, 4, 5):
             hits = [keys[f, ch] for f in beats]
@@ -120,6 +173,13 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(psg.state(), (None, None, None, (7, 2, 0x125)))
         psg.write(0xE4)
         self.assertEqual(psg.state()[-1], (4, 2))
+
+    def test_same_noise_control_twice_is_two_restarts_even_in_one_frame(self):
+        chips = Chips()
+        chips.write(-1, 512, 0xE4)  # silent boot
+        for value in (0xDF, 0xE7, 0xF2, 0xDF, 0xE7):
+            chips.write(5, 512, value)
+        self.assertEqual(chips.psg.resets, [(5, 7), (5, 7)])
 
     def test_pcm_must_be_contiguous_even_when_a_baseline_was_allowed_to_skip(self):
         song = Song("Probe", b"", samples={129: Sample(b"ABC", 12)})

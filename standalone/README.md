@@ -99,8 +99,10 @@ The Z80 has to play the drums and sequence the rest of the band at the
 same time. It reads ahead into a small buffer so it can keep feeding the
 DAC even while the cartridge window is showing the music bank. The player
 adjusts the wait between writes to stay in time. It keeps the samples in
-order. You can still interrupt a drum by playing another one, and changing
-lots of instruments together can push a note late. See the
+order. On PAL, every fifth frame has two music updates. If both call for
+a drum, the Z80 can play the first attack while it sets up the next chord.
+You can still interrupt a drum by playing another one, and changing lots
+of instruments together can push a note late. See the
 [timing results and limits](tests/RESULTS.md) before designing a song
 around the busiest cases. We've tested in emulators. We haven't tested
 this on a physical Mega Drive.

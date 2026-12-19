@@ -10,7 +10,8 @@ from ..driver.tools.smpsbuild import Song, header
 from ..package import read_native
 
 
-def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None):
+def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None, *,
+                  moving_psg=False, vary_attack=False, fast_snare=False):
     """Change every instrument together, with a new drum rate on every chord."""
     if not (0 <= changes <= 5 and 1 <= ticks <= 127 and chords >= 2 and 0 <= extra <= 32):
         raise ValueError("Invalid chord exercise")
@@ -43,10 +44,17 @@ def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None
             else:
                 if lane == 8:
                     bank.db(0xF3, 0xE7)
-                bank.db(0xE4, 0x78, 0xE1, 0, 0xE8, 0, 0xF5, 1, 0x9C + lane, ticks)
+                pitch = 0x9C + lane + (i % 5 if moving_psg else 0)
+                bank.db(0xE4, 0x78, 0xE1, 0, 0xE8, 0, 0xF5, 1, pitch, ticks)
         bank.db(0xF2)
     bank.label("patches")
-    bank.data.extend(kit.data[voices:voices + 25*kit.voice_count])
+    patches = bytearray(kit.data[voices:voices + 25*kit.voice_count])
+    if vary_attack:
+        # Only the last operator differs. A partial match must still
+        # load the new attack rates on every patch change.
+        for voice in range(kit.voice_count):
+            patches[25*voice + 8] = 31 - voice
+    bank.data.extend(patches)
     project = json.loads(source.read_bytes())
     project["name"] = f"{changes} patch changes / {ticks} ticks"
     project["ticksPerBeat"] = 24
@@ -60,6 +68,10 @@ def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None
     elif not drums:
         project["samples"] = []
         project["nativeProgram"]["dacSlots"] = []
+    elif fast_snare:
+        slot = next(s for s in project["nativeProgram"]["dacSlots"] if s["note"] == 0x82)
+        sample = next(s for s in project["samples"] if s["id"] == slot["sampleId"])
+        sample["rate"] = slot["rate"] = 1
     return project
 
 

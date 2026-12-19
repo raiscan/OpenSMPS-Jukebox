@@ -24,11 +24,16 @@ class PSG:
     def __init__(self):
         self.latched = 0
         self.registers = [0, 15, 0, 15, 0, 15, 0, 15]
+        self.resets = []
 
-    def write(self, value):
+    def write(self, value, frame=-1):
         if value & 128:
             self.latched = (value >> 4) & 7
         reg = self.latched
+        # Rewriting the same noise control restarts the shift register.
+        # Checking only the final pitch and level would miss a lost hit.
+        if reg == 6 and frame >= 0:
+            self.resets.append((frame, value & 7))
         if reg & 1 or reg == 6:
             self.registers[reg] = value & 15
         elif value & 128:
@@ -70,7 +75,7 @@ class Chips:
 
     def write(self, frame, reg, value, time=0, address=0):
         if reg == 512:
-            self.psg.write(value)
+            self.psg.write(value, frame)
             return
         self.ym[reg] = value
         if reg == 0x28:
@@ -137,7 +142,7 @@ def reference(song, music, frames):
     psg_states = []
     for f in range(frames):
         for byte in by_frame[f]:
-            psg.write(byte)
+            psg.write(byte, f)
         psg_states.append(psg.state())
     off = defaultdict(list)
     for e in events["fm_keyoffs"]:
@@ -164,7 +169,7 @@ def reference(song, music, frames):
                 state[ch] = freq
         fm_states.append({ch: (freq, pan.get(ch, 192), tuple(levels[ch]))
                           for ch, freq in state.items()})
-    return keys, psg_states, fm_states, events["dac_triggers"]
+    return keys, psg_states, fm_states, events["dac_triggers"], psg.resets
 
 
 def differences(label, expected, actual):
@@ -200,6 +205,7 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
     durations, longest = [], []
     skipped = 0
     start = None
+    starts = []
     for i, addr in enumerate(chips.addresses):
         if addr in pcm:
             start = addr
@@ -207,6 +213,7 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
             last = -1
             event = chips.times[i] // period(pal), addr
             observed.append(event)
+            starts.append(chips.times[i])
             longest.append(0)
         if start is None or not 0 <= addr - start < len(pcm[start]):
             raise AssertionError(f"DAC read outside a sample at 0x{addr:06X}")
@@ -227,6 +234,14 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
     if report and (expected or observed):
         print(f"  DAC starts: {len(observed)} observed, {len(expected)} requested")
     if report and observed:
+        # Measure from the requested frame, so a late hit can't look
+        # deceptively early just because the frame counter wrapped.
+        if [a for _, a in expected] == [a for _, a in observed]:
+            budget = period(pal)
+            offsets = [t - f * budget for t, (f, _) in zip(starts, expected)]
+            late = sum(t >= budget for t in offsets)
+            early = sum(t < 0 for t in offsets)
+            print(f"  Latest DAC start: clock {max(offsets)} of {budget}, {late} late, {early} early")
         print(f"  PCM bytes: {len(chips.dac)} played, {skipped} skipped. "
               f"Longest gap per hit in Z80 clocks: median {median(longest):.0f}, "
               f"p95 {sorted(longest)[ceil(.95*len(longest))-1]}, worst {max(longest)}")
@@ -240,7 +255,7 @@ def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, all
     music = prepare(song, passes)
     frames = min(65535, unpack_from(">H", music.score, 6)[0] + 5)
     chips, psg, fm = simulate(trace, rom, entry, frames, pal)
-    expected, psg_ref, fm_ref, drums = reference(song, music, frames + int(pal))
+    expected, psg_ref, fm_ref, drums, resets = reference(song, music, frames + int(pal))
     if pal:
         # The command starts update 0. VBlanks 5, 10, 15... do two updates.
         psg_ref = [psg_ref[f + f // 5] for f in range(len(psg))]
@@ -251,12 +266,15 @@ def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, all
         frame = f - f // 6 if pal else f
         if frame < len(psg):
             hits[frame, ch].append(state)
+    noise = [(f - f // 6 if pal else f, value) for f, value in resets]
+    noise = [(f, value) for f, value in noise if f < len(psg)]
     count = sum(map(len, chips.keys.values()))
     print(f"{song.name} ({'PAL' if pal else 'NTSC'}): {count} FM attacks, "
-          f"{len(psg)} PSG frames")
+          f"{len(psg)} PSG frames, {len(chips.psg.resets)} noise resets")
     errors = differences("FM attacks (pitch, pan, levels, patch, SSG-EG)", hits, chips.keys)
     errors += differences("FM sounding notes (pitch, pan, levels)", fm_ref, fm)
     errors += differences("PSG sounding pitches and levels", psg_ref, psg)
+    errors += differences("PSG noise resets (frame, control)", noise, chips.psg.resets)
     errors += check_pcm(song, locations, chips, drums, pal, len(psg), allow_skips=allow_skips)
     if fade_sweep:
         # Sweep the fade request across a twelve-tick chord. Compare the
@@ -274,9 +292,10 @@ def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, all
     return errors
 
 
-def build_trace(chips, scratch):
+def build_trace(chips, scratch, *, rom_wait=None):
     trace = scratch / "chip_trace"
-    run(["cc", "-std=c11", "-O3", "-I", chips, Path(__file__).with_name("chip_trace.c"),
+    options = [] if rom_wait is None else [f"-DROM_WAIT={rom_wait}"]
+    run(["cc", "-std=c11", "-O3", *options, "-I", chips, Path(__file__).with_name("chip_trace.c"),
          "-o", trace], check=True)
     return trace
 
