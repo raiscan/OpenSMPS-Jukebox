@@ -1,0 +1,734 @@
+{
+  "formatVersion": 4,
+  "name": "Groove / A minor",
+  "mode": "S3K",
+  "ticksPerBeat": 24,
+  "tempo": 51,
+  "voices": [
+    {"id": "voice-reed", "name": "Reed lead", "bytes": [44, 1, 1, 2, 49, 31, 31, 31, 31, 6, 4, 8, 4, 2, 1, 2, 1, 39, 23, 39, 23, 30, 132, 38, 136]},
+    {"id": "voice-bass", "name": "Pluck bass", "bytes": [48, 0, 1, 1, 1, 31, 31, 31, 31, 12, 8, 10, 6, 2, 2, 2, 2, 79, 63, 79, 47, 28, 26, 36, 128]},
+    {"id": "voice-organ", "name": "Organ stab", "bytes": [7, 1, 2, 4, 49, 31, 31, 31, 31, 10, 12, 12, 8, 4, 4, 4, 4, 63, 95, 95, 63, 146, 156, 164, 148]},
+    {"id": "voice-bell", "name": "Glass bell", "bytes": [4, 7, 1, 5, 2, 31, 31, 31, 31, 14, 7, 14, 9, 0, 3, 0, 4, 31, 90, 31, 90, 32, 140, 42, 144]}
+  ],
+  "sequences": [
+    {
+      "id": "lead-0",
+      "name": "Lead bar 1",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-reed",
+      "volume": 120,
+      "notes": [
+        {"id": "lead-0-n0", "tick": 0, "duration": 11, "pitch": 69},
+        {"id": "lead-0-n1", "tick": 12, "duration": 11, "pitch": 72},
+        {"id": "lead-0-n2", "tick": 24, "duration": 17, "pitch": 76},
+        {"id": "lead-0-n3", "tick": 48, "duration": 11, "pitch": 74},
+        {"id": "lead-0-n4", "tick": 60, "duration": 11, "pitch": 72},
+        {"id": "lead-0-n5", "tick": 72, "duration": 23, "pitch": 76}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bass-0",
+      "name": "Bass bar 1",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bass",
+      "volume": 112,
+      "notes": [
+        {"id": "bass-0-n0", "tick": 0, "duration": 11, "pitch": 45},
+        {"id": "bass-0-n1", "tick": 12, "duration": 5, "pitch": 57},
+        {"id": "bass-0-n2", "tick": 18, "duration": 5, "pitch": 45},
+        {"id": "bass-0-n3", "tick": 24, "duration": 11, "pitch": 52},
+        {"id": "bass-0-n4", "tick": 36, "duration": 5, "pitch": 57},
+        {"id": "bass-0-n5", "tick": 48, "duration": 11, "pitch": 45},
+        {"id": "bass-0-n6", "tick": 60, "duration": 5, "pitch": 57},
+        {"id": "bass-0-n7", "tick": 66, "duration": 5, "pitch": 45},
+        {"id": "bass-0-n8", "tick": 72, "duration": 11, "pitch": 52},
+        {"id": "bass-0-n9", "tick": 84, "duration": 11, "pitch": 57}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab0-0",
+      "name": "Stab FM3 bar 1",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab0-0-n0", "tick": 24, "duration": 5, "pitch": 60},
+        {"id": "stab0-0-n1", "tick": 42, "duration": 5, "pitch": 60},
+        {"id": "stab0-0-n2", "tick": 60, "duration": 5, "pitch": 60},
+        {"id": "stab0-0-n3", "tick": 72, "duration": 5, "pitch": 60}
+      ],
+      "commands": [
+        {"id": "stab0-0-c0", "tick": 0, "command": "PAN", "arguments": [128]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab1-0",
+      "name": "Stab FM4 bar 1",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab1-0-n0", "tick": 24, "duration": 5, "pitch": 64},
+        {"id": "stab1-0-n1", "tick": 42, "duration": 5, "pitch": 64},
+        {"id": "stab1-0-n2", "tick": 60, "duration": 5, "pitch": 64},
+        {"id": "stab1-0-n3", "tick": 72, "duration": 5, "pitch": 64}
+      ],
+      "commands": [
+        {"id": "stab1-0-c0", "tick": 0, "command": "PAN", "arguments": [64]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bell-0",
+      "name": "Bell bar 1",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bell",
+      "volume": 114,
+      "notes": [
+        {"id": "bell-0-n0", "tick": 0, "duration": 35, "pitch": 81},
+        {"id": "bell-0-n1", "tick": 60, "duration": 35, "pitch": 88}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "arp-0",
+      "name": "Arpeggio bar 1",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 96,
+      "notes": [
+        {"id": "arp-0-n0", "tick": 0, "duration": 5, "pitch": 69},
+        {"id": "arp-0-n1", "tick": 6, "duration": 5, "pitch": 72},
+        {"id": "arp-0-n2", "tick": 12, "duration": 5, "pitch": 76},
+        {"id": "arp-0-n3", "tick": 18, "duration": 5, "pitch": 81},
+        {"id": "arp-0-n4", "tick": 24, "duration": 5, "pitch": 69},
+        {"id": "arp-0-n5", "tick": 30, "duration": 5, "pitch": 72},
+        {"id": "arp-0-n6", "tick": 36, "duration": 5, "pitch": 76},
+        {"id": "arp-0-n7", "tick": 42, "duration": 5, "pitch": 81},
+        {"id": "arp-0-n8", "tick": 48, "duration": 5, "pitch": 69},
+        {"id": "arp-0-n9", "tick": 54, "duration": 5, "pitch": 72},
+        {"id": "arp-0-n10", "tick": 60, "duration": 5, "pitch": 76},
+        {"id": "arp-0-n11", "tick": 66, "duration": 5, "pitch": 81},
+        {"id": "arp-0-n12", "tick": 72, "duration": 5, "pitch": 69},
+        {"id": "arp-0-n13", "tick": 78, "duration": 5, "pitch": 72},
+        {"id": "arp-0-n14", "tick": 84, "duration": 5, "pitch": 76},
+        {"id": "arp-0-n15", "tick": 90, "duration": 5, "pitch": 81}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-pluck",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "pad-0",
+      "name": "Pad bar 1",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 104,
+      "notes": [
+        {"id": "pad-0-n0", "tick": 0, "duration": 94, "pitch": 76}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-swell",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "lead-1",
+      "name": "Lead bar 2",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-reed",
+      "volume": 120,
+      "notes": [
+        {"id": "lead-1-n0", "tick": 0, "duration": 17, "pitch": 77},
+        {"id": "lead-1-n1", "tick": 24, "duration": 11, "pitch": 76},
+        {"id": "lead-1-n2", "tick": 36, "duration": 11, "pitch": 72},
+        {"id": "lead-1-n3", "tick": 48, "duration": 35, "pitch": 69},
+        {"id": "lead-1-n4", "tick": 84, "duration": 11, "pitch": 72}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bass-1",
+      "name": "Bass bar 2",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bass",
+      "volume": 112,
+      "notes": [
+        {"id": "bass-1-n0", "tick": 0, "duration": 11, "pitch": 41},
+        {"id": "bass-1-n1", "tick": 12, "duration": 5, "pitch": 53},
+        {"id": "bass-1-n2", "tick": 18, "duration": 5, "pitch": 41},
+        {"id": "bass-1-n3", "tick": 24, "duration": 11, "pitch": 48},
+        {"id": "bass-1-n4", "tick": 36, "duration": 5, "pitch": 53},
+        {"id": "bass-1-n5", "tick": 48, "duration": 11, "pitch": 41},
+        {"id": "bass-1-n6", "tick": 60, "duration": 5, "pitch": 53},
+        {"id": "bass-1-n7", "tick": 66, "duration": 5, "pitch": 41},
+        {"id": "bass-1-n8", "tick": 72, "duration": 11, "pitch": 48},
+        {"id": "bass-1-n9", "tick": 84, "duration": 11, "pitch": 53}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab0-1",
+      "name": "Stab FM3 bar 2",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab0-1-n0", "tick": 24, "duration": 5, "pitch": 57},
+        {"id": "stab0-1-n1", "tick": 42, "duration": 5, "pitch": 57},
+        {"id": "stab0-1-n2", "tick": 60, "duration": 5, "pitch": 57},
+        {"id": "stab0-1-n3", "tick": 72, "duration": 5, "pitch": 57}
+      ],
+      "commands": [
+        {"id": "stab0-1-c0", "tick": 0, "command": "PAN", "arguments": [128]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab1-1",
+      "name": "Stab FM4 bar 2",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab1-1-n0", "tick": 24, "duration": 5, "pitch": 60},
+        {"id": "stab1-1-n1", "tick": 42, "duration": 5, "pitch": 60},
+        {"id": "stab1-1-n2", "tick": 60, "duration": 5, "pitch": 60},
+        {"id": "stab1-1-n3", "tick": 72, "duration": 5, "pitch": 60}
+      ],
+      "commands": [
+        {"id": "stab1-1-c0", "tick": 0, "command": "PAN", "arguments": [64]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bell-1",
+      "name": "Bell bar 2",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bell",
+      "volume": 114,
+      "notes": [
+        {"id": "bell-1-n0", "tick": 0, "duration": 35, "pitch": 77},
+        {"id": "bell-1-n1", "tick": 60, "duration": 35, "pitch": 84}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "arp-1",
+      "name": "Arpeggio bar 2",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 96,
+      "notes": [
+        {"id": "arp-1-n0", "tick": 0, "duration": 5, "pitch": 65},
+        {"id": "arp-1-n1", "tick": 6, "duration": 5, "pitch": 69},
+        {"id": "arp-1-n2", "tick": 12, "duration": 5, "pitch": 72},
+        {"id": "arp-1-n3", "tick": 18, "duration": 5, "pitch": 77},
+        {"id": "arp-1-n4", "tick": 24, "duration": 5, "pitch": 65},
+        {"id": "arp-1-n5", "tick": 30, "duration": 5, "pitch": 69},
+        {"id": "arp-1-n6", "tick": 36, "duration": 5, "pitch": 72},
+        {"id": "arp-1-n7", "tick": 42, "duration": 5, "pitch": 77},
+        {"id": "arp-1-n8", "tick": 48, "duration": 5, "pitch": 65},
+        {"id": "arp-1-n9", "tick": 54, "duration": 5, "pitch": 69},
+        {"id": "arp-1-n10", "tick": 60, "duration": 5, "pitch": 72},
+        {"id": "arp-1-n11", "tick": 66, "duration": 5, "pitch": 77},
+        {"id": "arp-1-n12", "tick": 72, "duration": 5, "pitch": 65},
+        {"id": "arp-1-n13", "tick": 78, "duration": 5, "pitch": 69},
+        {"id": "arp-1-n14", "tick": 84, "duration": 5, "pitch": 72},
+        {"id": "arp-1-n15", "tick": 90, "duration": 5, "pitch": 77}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-pluck",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "pad-1",
+      "name": "Pad bar 2",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 104,
+      "notes": [
+        {"id": "pad-1-n0", "tick": 0, "duration": 94, "pitch": 72}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-swell",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "lead-2",
+      "name": "Lead bar 3",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-reed",
+      "volume": 120,
+      "notes": [
+        {"id": "lead-2-n0", "tick": 0, "duration": 17, "pitch": 79},
+        {"id": "lead-2-n1", "tick": 24, "duration": 11, "pitch": 76},
+        {"id": "lead-2-n2", "tick": 36, "duration": 11, "pitch": 79},
+        {"id": "lead-2-n3", "tick": 48, "duration": 23, "pitch": 84},
+        {"id": "lead-2-n4", "tick": 72, "duration": 11, "pitch": 83},
+        {"id": "lead-2-n5", "tick": 84, "duration": 11, "pitch": 79}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bass-2",
+      "name": "Bass bar 3",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bass",
+      "volume": 112,
+      "notes": [
+        {"id": "bass-2-n0", "tick": 0, "duration": 11, "pitch": 48},
+        {"id": "bass-2-n1", "tick": 12, "duration": 5, "pitch": 60},
+        {"id": "bass-2-n2", "tick": 18, "duration": 5, "pitch": 48},
+        {"id": "bass-2-n3", "tick": 24, "duration": 11, "pitch": 55},
+        {"id": "bass-2-n4", "tick": 36, "duration": 5, "pitch": 60},
+        {"id": "bass-2-n5", "tick": 48, "duration": 11, "pitch": 48},
+        {"id": "bass-2-n6", "tick": 60, "duration": 5, "pitch": 60},
+        {"id": "bass-2-n7", "tick": 66, "duration": 5, "pitch": 48},
+        {"id": "bass-2-n8", "tick": 72, "duration": 11, "pitch": 55},
+        {"id": "bass-2-n9", "tick": 84, "duration": 11, "pitch": 60}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab0-2",
+      "name": "Stab FM3 bar 3",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab0-2-n0", "tick": 24, "duration": 5, "pitch": 64},
+        {"id": "stab0-2-n1", "tick": 42, "duration": 5, "pitch": 64},
+        {"id": "stab0-2-n2", "tick": 60, "duration": 5, "pitch": 64},
+        {"id": "stab0-2-n3", "tick": 72, "duration": 5, "pitch": 64}
+      ],
+      "commands": [
+        {"id": "stab0-2-c0", "tick": 0, "command": "PAN", "arguments": [128]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab1-2",
+      "name": "Stab FM4 bar 3",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab1-2-n0", "tick": 24, "duration": 5, "pitch": 67},
+        {"id": "stab1-2-n1", "tick": 42, "duration": 5, "pitch": 67},
+        {"id": "stab1-2-n2", "tick": 60, "duration": 5, "pitch": 67},
+        {"id": "stab1-2-n3", "tick": 72, "duration": 5, "pitch": 67}
+      ],
+      "commands": [
+        {"id": "stab1-2-c0", "tick": 0, "command": "PAN", "arguments": [64]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bell-2",
+      "name": "Bell bar 3",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bell",
+      "volume": 114,
+      "notes": [
+        {"id": "bell-2-n0", "tick": 0, "duration": 35, "pitch": 84},
+        {"id": "bell-2-n1", "tick": 60, "duration": 35, "pitch": 91}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "arp-2",
+      "name": "Arpeggio bar 3",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 96,
+      "notes": [
+        {"id": "arp-2-n0", "tick": 0, "duration": 5, "pitch": 72},
+        {"id": "arp-2-n1", "tick": 6, "duration": 5, "pitch": 76},
+        {"id": "arp-2-n2", "tick": 12, "duration": 5, "pitch": 79},
+        {"id": "arp-2-n3", "tick": 18, "duration": 5, "pitch": 84},
+        {"id": "arp-2-n4", "tick": 24, "duration": 5, "pitch": 72},
+        {"id": "arp-2-n5", "tick": 30, "duration": 5, "pitch": 76},
+        {"id": "arp-2-n6", "tick": 36, "duration": 5, "pitch": 79},
+        {"id": "arp-2-n7", "tick": 42, "duration": 5, "pitch": 84},
+        {"id": "arp-2-n8", "tick": 48, "duration": 5, "pitch": 72},
+        {"id": "arp-2-n9", "tick": 54, "duration": 5, "pitch": 76},
+        {"id": "arp-2-n10", "tick": 60, "duration": 5, "pitch": 79},
+        {"id": "arp-2-n11", "tick": 66, "duration": 5, "pitch": 84},
+        {"id": "arp-2-n12", "tick": 72, "duration": 5, "pitch": 72},
+        {"id": "arp-2-n13", "tick": 78, "duration": 5, "pitch": 76},
+        {"id": "arp-2-n14", "tick": 84, "duration": 5, "pitch": 79},
+        {"id": "arp-2-n15", "tick": 90, "duration": 5, "pitch": 84}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-pluck",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "pad-2",
+      "name": "Pad bar 3",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 104,
+      "notes": [
+        {"id": "pad-2-n0", "tick": 0, "duration": 94, "pitch": 79}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-swell",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "lead-3",
+      "name": "Lead bar 4",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-reed",
+      "volume": 120,
+      "notes": [
+        {"id": "lead-3-n0", "tick": 0, "duration": 23, "pitch": 83},
+        {"id": "lead-3-n1", "tick": 24, "duration": 11, "pitch": 81},
+        {"id": "lead-3-n2", "tick": 36, "duration": 11, "pitch": 79},
+        {"id": "lead-3-n3", "tick": 48, "duration": 23, "pitch": 74},
+        {"id": "lead-3-n4", "tick": 72, "duration": 23, "pitch": 76}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bass-3",
+      "name": "Bass bar 4",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bass",
+      "volume": 112,
+      "notes": [
+        {"id": "bass-3-n0", "tick": 0, "duration": 11, "pitch": 43},
+        {"id": "bass-3-n1", "tick": 12, "duration": 5, "pitch": 55},
+        {"id": "bass-3-n2", "tick": 18, "duration": 5, "pitch": 43},
+        {"id": "bass-3-n3", "tick": 24, "duration": 11, "pitch": 50},
+        {"id": "bass-3-n4", "tick": 36, "duration": 5, "pitch": 55},
+        {"id": "bass-3-n5", "tick": 48, "duration": 11, "pitch": 43},
+        {"id": "bass-3-n6", "tick": 60, "duration": 5, "pitch": 55},
+        {"id": "bass-3-n7", "tick": 66, "duration": 5, "pitch": 43},
+        {"id": "bass-3-n8", "tick": 72, "duration": 11, "pitch": 50},
+        {"id": "bass-3-n9", "tick": 84, "duration": 11, "pitch": 55}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab0-3",
+      "name": "Stab FM3 bar 4",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab0-3-n0", "tick": 24, "duration": 5, "pitch": 59},
+        {"id": "stab0-3-n1", "tick": 42, "duration": 5, "pitch": 59},
+        {"id": "stab0-3-n2", "tick": 60, "duration": 5, "pitch": 59},
+        {"id": "stab0-3-n3", "tick": 72, "duration": 5, "pitch": 59}
+      ],
+      "commands": [
+        {"id": "stab0-3-c0", "tick": 0, "command": "PAN", "arguments": [128]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "stab1-3",
+      "name": "Stab FM4 bar 4",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-organ",
+      "volume": 114,
+      "notes": [
+        {"id": "stab1-3-n0", "tick": 24, "duration": 5, "pitch": 62},
+        {"id": "stab1-3-n1", "tick": 42, "duration": 5, "pitch": 62},
+        {"id": "stab1-3-n2", "tick": 60, "duration": 5, "pitch": 62},
+        {"id": "stab1-3-n3", "tick": 72, "duration": 5, "pitch": 62}
+      ],
+      "commands": [
+        {"id": "stab1-3-c0", "tick": 0, "command": "PAN", "arguments": [64]}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "bell-3",
+      "name": "Bell bar 4",
+      "type": "FM",
+      "lengthTicks": 96,
+      "voiceId": "voice-bell",
+      "volume": 114,
+      "notes": [
+        {"id": "bell-3-n0", "tick": 0, "duration": 35, "pitch": 79},
+        {"id": "bell-3-n1", "tick": 60, "duration": 35, "pitch": 86}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "arp-3",
+      "name": "Arpeggio bar 4",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 96,
+      "notes": [
+        {"id": "arp-3-n0", "tick": 0, "duration": 5, "pitch": 67},
+        {"id": "arp-3-n1", "tick": 6, "duration": 5, "pitch": 71},
+        {"id": "arp-3-n2", "tick": 12, "duration": 5, "pitch": 74},
+        {"id": "arp-3-n3", "tick": 18, "duration": 5, "pitch": 79},
+        {"id": "arp-3-n4", "tick": 24, "duration": 5, "pitch": 67},
+        {"id": "arp-3-n5", "tick": 30, "duration": 5, "pitch": 71},
+        {"id": "arp-3-n6", "tick": 36, "duration": 5, "pitch": 74},
+        {"id": "arp-3-n7", "tick": 42, "duration": 5, "pitch": 79},
+        {"id": "arp-3-n8", "tick": 48, "duration": 5, "pitch": 67},
+        {"id": "arp-3-n9", "tick": 54, "duration": 5, "pitch": 71},
+        {"id": "arp-3-n10", "tick": 60, "duration": 5, "pitch": 74},
+        {"id": "arp-3-n11", "tick": 66, "duration": 5, "pitch": 79},
+        {"id": "arp-3-n12", "tick": 72, "duration": 5, "pitch": 67},
+        {"id": "arp-3-n13", "tick": 78, "duration": 5, "pitch": 71},
+        {"id": "arp-3-n14", "tick": 84, "duration": 5, "pitch": 74},
+        {"id": "arp-3-n15", "tick": 90, "duration": 5, "pitch": 79}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-pluck",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "pad-3",
+      "name": "Pad bar 4",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 104,
+      "notes": [
+        {"id": "pad-3-n0", "tick": 0, "duration": 94, "pitch": 74}
+      ],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-swell",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "hats",
+      "name": "Noise hats",
+      "type": "PSG",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 110,
+      "notes": [
+        {"id": "hats-n0", "tick": 0, "duration": 5, "pitch": 96},
+        {"id": "hats-n1", "tick": 12, "duration": 5, "pitch": 96},
+        {"id": "hats-n2", "tick": 24, "duration": 5, "pitch": 96},
+        {"id": "hats-n3", "tick": 36, "duration": 5, "pitch": 96},
+        {"id": "hats-n4", "tick": 48, "duration": 5, "pitch": 96},
+        {"id": "hats-n5", "tick": 60, "duration": 5, "pitch": 96},
+        {"id": "hats-n6", "tick": 72, "duration": 5, "pitch": 96},
+        {"id": "hats-n7", "tick": 84, "duration": 5, "pitch": 96},
+        {"id": "hats-n8", "tick": 90, "duration": 5, "pitch": 96}
+      ],
+      "commands": [
+        {"id": "hats-c0", "tick": 0, "command": "PSG_NOISE", "arguments": [231]},
+        {"id": "hats-c1", "tick": 36, "command": "PSG_ENVELOPE", "arguments": [], "assetId": "env-open"},
+        {"id": "hats-c2", "tick": 48, "command": "PSG_ENVELOPE", "arguments": [], "assetId": "env-hat"}
+      ],
+      "repeatState": "RESET",
+      "psgEnvelopeId": "env-hat",
+      "modulationEnvelopeId": null,
+      "triggers": []
+    },
+    {
+      "id": "drums",
+      "name": "Kick and snare",
+      "type": "DAC",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 127,
+      "notes": [],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": [
+        {"id": "drums-h0", "tick": 0, "sampleId": "kick"},
+        {"id": "drums-h1", "tick": 24, "sampleId": "snare"},
+        {"id": "drums-h2", "tick": 48, "sampleId": "kick"},
+        {"id": "drums-h3", "tick": 66, "sampleId": "kick"},
+        {"id": "drums-h4", "tick": 72, "sampleId": "snare"}
+      ]
+    },
+    {
+      "id": "drums-fill",
+      "name": "Kick and snare fill",
+      "type": "DAC",
+      "lengthTicks": 96,
+      "voiceId": null,
+      "volume": 127,
+      "notes": [],
+      "commands": [],
+      "repeatState": "RESET",
+      "psgEnvelopeId": null,
+      "modulationEnvelopeId": null,
+      "triggers": [
+        {"id": "drums-fill-h0", "tick": 0, "sampleId": "kick"},
+        {"id": "drums-fill-h1", "tick": 24, "sampleId": "snare"},
+        {"id": "drums-fill-h2", "tick": 48, "sampleId": "kick"},
+        {"id": "drums-fill-h3", "tick": 66, "sampleId": "kick"},
+        {"id": "drums-fill-h4", "tick": 72, "sampleId": "snare"},
+        {"id": "drums-fill-h5", "tick": 78, "sampleId": "snare"},
+        {"id": "drums-fill-h6", "tick": 84, "sampleId": "snare"}
+      ]
+    }
+  ],
+  "clips": [
+    {"id": "clip-lead-0", "sequenceId": "lead-0", "lane": "FM1", "startTick": 0, "lengthTicks": 96},
+    {"id": "clip-bass-0", "sequenceId": "bass-0", "lane": "FM2", "startTick": 0, "lengthTicks": 96},
+    {"id": "clip-stab0-0", "sequenceId": "stab0-0", "lane": "FM3", "startTick": 0, "lengthTicks": 96},
+    {"id": "clip-stab1-0", "sequenceId": "stab1-0", "lane": "FM4", "startTick": 0, "lengthTicks": 96},
+    {"id": "clip-bell-0", "sequenceId": "bell-0", "lane": "FM5", "startTick": 0, "lengthTicks": 96},
+    {"id": "clip-arp-0", "sequenceId": "arp-0", "lane": "PSG1", "startTick": 0, "lengthTicks": 96},
+    {"id": "clip-pad-0", "sequenceId": "pad-0", "lane": "PSG2", "startTick": 0, "lengthTicks": 96},
+    {"id": "clip-lead-1", "sequenceId": "lead-1", "lane": "FM1", "startTick": 96, "lengthTicks": 96},
+    {"id": "clip-bass-1", "sequenceId": "bass-1", "lane": "FM2", "startTick": 96, "lengthTicks": 96},
+    {"id": "clip-stab0-1", "sequenceId": "stab0-1", "lane": "FM3", "startTick": 96, "lengthTicks": 96},
+    {"id": "clip-stab1-1", "sequenceId": "stab1-1", "lane": "FM4", "startTick": 96, "lengthTicks": 96},
+    {"id": "clip-bell-1", "sequenceId": "bell-1", "lane": "FM5", "startTick": 96, "lengthTicks": 96},
+    {"id": "clip-arp-1", "sequenceId": "arp-1", "lane": "PSG1", "startTick": 96, "lengthTicks": 96},
+    {"id": "clip-pad-1", "sequenceId": "pad-1", "lane": "PSG2", "startTick": 96, "lengthTicks": 96},
+    {"id": "clip-lead-2", "sequenceId": "lead-2", "lane": "FM1", "startTick": 192, "lengthTicks": 96},
+    {"id": "clip-bass-2", "sequenceId": "bass-2", "lane": "FM2", "startTick": 192, "lengthTicks": 96},
+    {"id": "clip-stab0-2", "sequenceId": "stab0-2", "lane": "FM3", "startTick": 192, "lengthTicks": 96},
+    {"id": "clip-stab1-2", "sequenceId": "stab1-2", "lane": "FM4", "startTick": 192, "lengthTicks": 96},
+    {"id": "clip-bell-2", "sequenceId": "bell-2", "lane": "FM5", "startTick": 192, "lengthTicks": 96},
+    {"id": "clip-arp-2", "sequenceId": "arp-2", "lane": "PSG1", "startTick": 192, "lengthTicks": 96},
+    {"id": "clip-pad-2", "sequenceId": "pad-2", "lane": "PSG2", "startTick": 192, "lengthTicks": 96},
+    {"id": "clip-lead-3", "sequenceId": "lead-3", "lane": "FM1", "startTick": 288, "lengthTicks": 96},
+    {"id": "clip-bass-3", "sequenceId": "bass-3", "lane": "FM2", "startTick": 288, "lengthTicks": 96},
+    {"id": "clip-stab0-3", "sequenceId": "stab0-3", "lane": "FM3", "startTick": 288, "lengthTicks": 96},
+    {"id": "clip-stab1-3", "sequenceId": "stab1-3", "lane": "FM4", "startTick": 288, "lengthTicks": 96},
+    {"id": "clip-bell-3", "sequenceId": "bell-3", "lane": "FM5", "startTick": 288, "lengthTicks": 96},
+    {"id": "clip-arp-3", "sequenceId": "arp-3", "lane": "PSG1", "startTick": 288, "lengthTicks": 96},
+    {"id": "clip-pad-3", "sequenceId": "pad-3", "lane": "PSG2", "startTick": 288, "lengthTicks": 96},
+    {"id": "clip-hats", "sequenceId": "hats", "lane": "PSG3", "startTick": 0, "lengthTicks": 384},
+    {"id": "clip-drums", "sequenceId": "drums", "lane": "DAC", "startTick": 0, "lengthTicks": 288},
+    {"id": "clip-drums-fill", "sequenceId": "drums-fill", "lane": "DAC", "startTick": 288, "lengthTicks": 96}
+  ],
+  "envelopes": [
+    {"id": "env-pluck", "name": "Arp pluck", "type": "PSG_VOLUME", "bytes": [0, 1, 2, 3, 4, 5, 6, 131]},
+    {"id": "env-swell", "name": "Pad swell", "type": "PSG_VOLUME", "bytes": [6, 5, 5, 4, 4, 3, 3, 2, 2, 2, 1, 131]},
+    {"id": "env-hat", "name": "Closed hat", "type": "PSG_VOLUME", "bytes": [0, 2, 5, 9, 15, 131]},
+    {"id": "env-open", "name": "Open hat", "type": "PSG_VOLUME", "bytes": [0, 1, 1, 2, 3, 4, 5, 6, 8, 10, 15, 131]}
+  ],
+  "samples": [
+    {"id": "kick", "name": "Swept sine kick", "rate": 12, "pcmBase64": "iZKao6uzusHIztTZ3eHl6Orr7O3s6+ro5eLe2tXQysS+t7CpopqTi4R8dG1mX1hRS0U/OjUwLCglIiAeHBsbGxscHiAiJSgsMDQ4PUJITlNZX2Zscnl/hYySmJ6kqq+0ub7CxsrO0dTW2Nrc3d3e3d3c29rY1tPRzsrHw7+7trKtqKOemZSOiYR+eXRvamVgW1dSTkpGQz88OTY0MjAuLSwrKyoqKyssLS4wMjQ2ODs+QURHS09SVlpeYmdrb3R4fIGFiY2SlpqeoqWprLCztrm8vsDDxcbIycvMzc3Ozs7Ozc3My8rJx8bEwsC+u7m2s7Guq6ekoZ6al5OQjImFgn57d3RxbWpnZGFeW1hVU1BOTElHRkRCQUA+PTw8Ozs6Ojo6Ojs7PD0+P0BBQ0RGSElLTU9SVFZZW15gY2Zoa25xc3Z5fH+BhIeKjI+SlJeZnJ6go6Wnqautr7Cys7W2t7i5uru8vL29vr6+vr6+vb29vLu6urm4t7W0s7Gwrq2rqaempKKgnpyal5WTkY+NioiGhIF/fXt5dnRycG5samhmZWNhX15cW1lYVlVUU1JRUE9OTU1MS0tLSkpKSkpKSkpKS0tMTE1NTk9QUVJTVFVWV1haW11eX2FiZGZnaWpsbnBxc3V2eHp8fX+Bg4SGiImLjY6QkZOUlpeZmpydnp+goqOkpaanqKipqqurrKytra6urq6vr6+vr6+urq6ura2trKyrqqqpqKinpqWko6KhoJ+enZybmZiXlpWTkpGPjo2LiomHhoSDgoB/fnx7enh3dnVzcnFwb21sa2ppaGdmZWRjYmJhYF9fXl1dXFxbW1paWllZWVlZWFhYWFhYWFlZWVlaWlpbW1tcXF1dXl9fYGFhYmNkZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTk5SVlpaXmJmZmpqbnJydnZ6enp+fn6CgoKChoaGhoaGhoaGhoaGhoaGgoKCgn5+fnp6enZ2cnJubmpqZmJiXl5aVlZSTkpKRkI+Pjo2MjIuKiYiHh4aFhIOCgoGAf35+fXx7enp5eHd3dnV0dHNycnFwcG9ubm1tbGxra2pqaWloaGhnZ2dmZmZmZWVlZWVlZWVkZGRkZGRlZWVlZWVlZWZmZmZnZ2doaGhpaWlqamtrbGxtbW5ub29wcHFycnNzdHV1dnZ3eHh5enp7fHx9fn5/f4CBgYKDg4SFhYaGh4iIiYmKiouLjIyNjY6Oj4+QkJGRkZKSkpOTk5SUlJWVlZWVlpaWlpaWlpaXl5eXl5eXl5aWlpaWlpaWlpWVlZWVlJSUlJOTk5KSkpGRkZCQj4+Pjo6NjYyMi4uLioqJiYiIh4eGhoWFhISDg4KBgYCAf39+fn19fHx8e3t6enl5eHh3d3d2dnV1dXR0dHNzcnJycnFxcXBwcHBwb29vb29ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm9vb29vb3BwcHBwcXFxcXJycnNzc3N0dHR1dXV2dnd3d3h4eHl5enp6e3t8fHx9fX5+fn9/gICAgYGCgoKDg4SEhIWFhYaGhoeHh4iIiImJiYqKioqLi4uMjIyMjI2NjY2NjY6Ojo6Ojo6Oj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Ojo6Ojo6Ojo2NjY2NjYyMjIyMi4uLi4qKioqJiYmJiIiIh4eHh4aGhoWFhYSEhIODg4KCgoGBgYGAgIB/f39+fn59fX18fHx8e3t7e3p6enl5eXl4eHh4eHd3d3d3dnZ2dnZ2dXV1dXV1dXV1dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHV1dXV1dXV1dXZ2dnZ2dnZ3d3d3d3h4eHh4eXl5eXp6ent7e3x8fHx9fX19fn5+fn9/f39/f4CAgICAgICBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAgICA"},
+    {"id": "snare", "name": "Noise snare", "rate": 14, "pcmBase64": "kJNccZilXH9hmsSbgtHE9unR687WjYyC5Xmyz3RBoqg2oWYuZGY+mnc4eRxJP3hhJxcujF6RLECbnW9mlqNoYqnKzHph2+TOy6u46OHTuJl5zZ51gbtltHtuWWZ/XT9uqEuPk2E0SH6SIyErQklwcH1SnGSUPFiCcUddZYZlYn2rfLDOhHB3j7ZwhqiR1ZeMq3yIqmmPd6OXn2+FXoVGfDtfOjhoQIMvZ2lhNXRFkm6In2V3nnSOj2F1oKmcqKHBwZltbraxwHLMc5mSxHhmsaB8XoSmmHSkYW1kiEZ6gH9dQWdCOEw+eG2DjUaGfFhJYKR/n5upepyyuJ6WfpmPe4F5wauhe4KvmYOukKWwo3mpo3WlcllZbn5PX49+Q1RubWWHiHZdf2FvUG+McJmMa4ilZ553rbGie6d0lnCCl5+6eHOiioClp5emeW94b5OVim6LbF2Jko1SZVSHd1JjaHdYaomHUFqVcmyTc5WUa2aeZnp2j4qae65zmoF2sJOLdqqBeHd+hqZqfnJ0hH5siH9vXVpccX1xXWFahX2FcGJndZFYb26VaJSXeHuWhZKNipSVgYKidaaPjYaadISLdZ+KepqJbZKCaWaJb2WKa1+PcYZnf2p/iWFnY3preG9tfWiJhoCQfpeXkIxtjJVxj4x2iaSZeICEnIWchXSEnZZ1e5aUhZOJbn16aY6JfGltdWyDdIhfimx9dHx2c2h1fG53hZR4iIGTcnybl52XgoKFl4CNjo2ahIKIe3+Qk5dzeniMkox/iHOBhXmBc4Zjc3JwdoRqgYFxiHNya3KNdnNyi453kXp3lYOBdXd8h4KHeJeAlHZ+doOWeHOWeopyc3WNjnZ4dox/cn9xeH9rbIR2dIGEd2+KbnqLfomKin54dYd3f3eMfouFgnd/d5N7f3iWeniNhYGBdXR+f3iFfH11cop/hm6Ee4Fyd310dXt+hYKJfXF9i3uBhnZ8gneFj3mHjpCAiHl7f32MiIuOhYKAeZJ7j311iISBinSIh311dHuCb3VwdYCBcnhudG9/dHh3c4B3fIN6i4mDjXuKenuOkImKgZCBjoGAfoh4hIR7gIyCgH12g3x0eoF0goR6iHuChnh1c4R8gH90cYh1eX92eoB0eXZ+gIWFg4B9e4p+g4KPgISAf42KhIGFfYeMfHp+iIR3hHmBeIJ3g4aBgISFfn2Agn5+gXh4eH6AeXZ4d4R5fnd5eHmBfoKLhHqLe4J8g4WGiIWJfH5/eXqEeId6eoJ5iIJ+foB8gHp3dnp8hIN0gn53hX+Ed3+HgHuFiHyFf4Z6hoqHgX59f4SIgIqJh4OKe4eFg4CAh3uGeX2Dfn13g3mFf3t4goB3fnl2g3qFfoKAeoSEeoaAeoaDeYGAfnyFf4R8hoCCioZ8gH+GgoSGgYOCfIV8gHqAfXx6eX2AgYN8g3h4en97eoF/gYB9hH5+f4CDhIGDfoB9gYGCg4KCgH9+goGAgYF/gH+BgYCAgICAgIA="}
+  ]
+}

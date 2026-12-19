@@ -1,0 +1,61 @@
+# How this player was made
+
+The aim was to play the music OpenSMPS-Deck already exports on a Mega Drive,
+with a driver we could supply as source. A .smps.zip is the boundary between
+the projects. The new driver doesn't load OpenGGF, any game driver or a
+recording of chip writes.
+
+## Reference work
+
+Gemini 4 Neon examined the public Deck examples, their compiled packages and
+the chip writes in their VGM exports. It also checked format questions against
+the pinned OpenGGF Java player. The resulting [format notes](spec/music.md)
+distinguish observations from predictions. The [reference tool](spec/oracle.py)
+lets us check those predictions against Deck and bring new examples into the
+comparison. The tool runs on the development machine and isn't used to make
+the ROM.
+
+The final comparison used the [OpenSMPS-Deck examples](https://github.com/raiscan/open-smps-deck/tree/3fd55b5f0b1b50423443b7881a9a36dde90329e2/examples)
+and the [OpenGGF audio snapshot](https://github.com/OpenGGF/OpenGGF/tree/f3175b2225ad3b15be40d9075a7bb6a4dbeae4ca).
+OpenGGF has its own [licence and notices](https://github.com/OpenGGF/OpenGGF/blob/f3175b2225ad3b15be40d9075a7bb6a4dbeae4ca/NOTICE.md).
+
+## Implementation
+
+Claude Opus 5.5 wrote the Z80 player in a separate session. Its inputs were
+the music format, the [new host interface](spec/host.md), the assembly tools,
+chip information and synthetic tests. It was instructed to work without the
+Java implementation, commercial driver sources, game ROMs, disassemblies or
+another sound driver's code. The player has its own memory layout, track
+records, scheduling and interaction with the 68000.
+
+A separate Opus session wrote the [test songs](tests/fixtures/README.md).
+OpenAI Codex GPT-6.3 Astra integrated the 68000 front end, wrote the package
+reader, cartridge layout, score generator and cross-checks, and ran the
+resulting cartridges in emulators. Timing and chip behaviour from the
+tests went back to the implementer. Astra then used the new assembly and
+the timing traces to shorten the track walk, combine patch and volume
+writes, adjust drum timing and avoid duplicate writes during fades.
+Private music used for listening tests is excluded from this repository.
+
+This was a separation of tasks and inputs by instruction. The sessions
+shared a filesystem. This record describes our process and its limits.
+There was no independently supervised clean room or legal audit.
+
+## What goes into a build
+
+- The 68000 front end, font and note icons come from this repository.
+  The existing front end and the history of its tools are described in the
+  [repository credits](../README.md#credits).
+- The standalone build uses AS and p2bin as tools. It assembles the
+  independent branch of `jukebox.asm` in a temporary directory containing
+  the two graphics files. The legacy macro file isn't an input.
+- The Z80 image comes from [opensmps.asm](driver/opensmps.asm).
+- The music banks, instruments, envelopes, samples and screen titles come
+  from the selected songs. The note view is calculated from their streams.
+- The program's licence notice is included after the Z80 image.
+  The package source JSON, VGM reference, tools and emulator are absent.
+
+The [MIT licence](LICENSE) covers the new code and original fixtures.
+A package can already contain material taken from a game. The absence of
+a game ROM at build time tells you nothing about the provenance of those
+assets.

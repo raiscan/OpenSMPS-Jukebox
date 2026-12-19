@@ -1,5 +1,14 @@
-# OpenSMPSDeck jukebox build outputs
+# OpenSMPS-Deck jukebox build outputs
 Jukebox/jukebox.bin
 Jukebox/jukebox.prev.bin
 Jukebox/jukebox.lst
 Jukebox/jukebox.log
+__pycache__/
+*.gen
+/*.bin
+/standalone/*.bin
+/standalone/driver/build/
+/standalone/driver/*.bin
+/standalone/driver/*.lst
+/standalone/driver/*.p
+/standalone/driver/*.log

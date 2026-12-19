@@ -27,7 +27,17 @@
 ; ===========================================================================
 
 		cpu 68000
+	ifdef OPENSMPS
+		padding off
+		supmode on
+even macro
+		if (* & 1)
+			dc.b $FF
+		endif
+	endm
+	else
 		include "sonic3k.macrosetup.asm"	; AS options and the FF-padding org macro
+	endif
 
 ; ---------------------------------------------------------------------------
 ; Hardware
@@ -43,9 +53,15 @@ VDP_data_port =		$C00000
 VDP_control_port =	$C00004
 PSG_input =		$C00011
 
+	ifdef OPENSMPS
+; Private interface for the independent player (standalone/spec/host.md).
+zPalFlag =		$1FF1
+zMusicNumber =		$1FF0
+	else
 ; Z80 driver variables (Sound/Z80 Sound Driver.asm, fix_sndbugs = 0)
 zPalFlag =		$1C02
 zMusicNumber =		$1C0A
+	endif
 cmd_FadeOut =		$E1	; the driver's music fade, as retail uses it
 
 ; ---------------------------------------------------------------------------
@@ -94,6 +110,11 @@ SPEED_MIN =		1
 SPEED_MAX =		4
 
 PLAY_DELAY =		8	; frames between driver release and the music request
+	ifdef OPENSMPS
+SYNC_UPDATES =		0	; the play command runs the first update immediately
+PAL_DOUBLE_UPDATE =	5	; two music updates every fifth PAL VBlank
+FADE_UPDATES =		72*3+1	; one update after the last step of FadeService
+	else
 ; Driver updates from the music request to the update that plays the song's
 ; first notes. Measured in an emulator against the exporter's sequencer.
 SYNC_UPDATES =		1
@@ -102,6 +123,7 @@ PAL_DOUBLE_UPDATE =	5	; zPalDblUpdCounter reload value in the S&K driver
 ; stops all sound. The jukebox counts the same updates and then shows the
 ; song as stopped.
 FADE_UPDATES =		$28*6+1
+	endif
 
 ; ---------------------------------------------------------------------------
 ; RAM
@@ -214,8 +236,13 @@ Vectors:	dc.l	System_stack&$FFFFFF,	EntryPoint,	ErrorTrap,	ErrorTrap
 
 Header:		dc.b "SEGA MEGA DRIVE "
 		dc.b "(C)OSMD 2026.NOV"
+	ifdef OPENSMPS
+		dc.b "OPENSMPS-DECK JUKEBOX                           "
+		dc.b "OPENSMPS-DECK JUKEBOX                           "
+	else
 		dc.b "OPENSMPSDECK JUKEBOX                            "
 		dc.b "OPENSMPSDECK JUKEBOX                            "
+	endif
 		dc.b "GM 00000000-00"
 Checksum:	dc.w 0			; exporter contract: fixed after songs are added
 		dc.b "J               "
@@ -246,6 +273,13 @@ VInt:
 		addq.l	#1,(RAM_SongFrame).w
 		tst.b	(RAM_Pal).w
 		beq.s	.done
+	ifdef OPENSMPS
+		; The standalone player advances twice every fifth PAL VBlank.
+		subq.b	#1,(RAM_PalCount).w
+		bne.s	.done
+		move.b	#PAL_DOUBLE_UPDATE,(RAM_PalCount).w
+		addq.l	#1,(RAM_SongFrame).w
+	else
 		tst.b	(RAM_PalCount).w
 		bne.s	.count
 		move.b	#PAL_DOUBLE_UPDATE,(RAM_PalCount).w
@@ -253,6 +287,7 @@ VInt:
 		rte
 .count:
 		subq.b	#1,(RAM_PalCount).w
+	endif
 .done:
 		rte
 
@@ -421,6 +456,11 @@ UpdatePlay:
 		move.b	(RAM_PlaySlot).w,(Z80_RAM+zMusicNumber).l
 		move.w	#0,(Z80_bus_request).l
 		move.l	#-SYNC_UPDATES,(RAM_SongFrame).w
+	ifdef OPENSMPS
+		; The play command runs update zero. Count from the next VBlank,
+		; ignoring the silent frames while the Z80 was starting up.
+		move.b	#PAL_DOUBLE_UPDATE,(RAM_PalCount).w
+	endif
 		rts
 .tick:
 		tst.w	(RAM_Playing).w
@@ -438,8 +478,8 @@ UpdatePlay:
 		rts
 
 ; ---------------------------------------------------------------------------
-; Left fades the playing song out with the driver's own fade, as the retail
-; game does. It halts DAC and PSG at once and lowers FM over about 4 seconds.
+; Left starts the selected driver's fade. The host leaves the Z80 running
+; until FADE_UPDATES have elapsed.
 FadeOut:
 		tst.w	(RAM_Playing).w
 		bmi.s	.done
@@ -1551,10 +1591,19 @@ SilencePSG:
 		rts
 
 ; ---------------------------------------------------------------------------
+	ifdef OPENSMPS
+Text_Title:	dc.b "OPENSMPS-DECK JUKEBOX",0
+Text_Driver:	dc.b "OPENSMPS Z80  ",0
+	else
 Text_Title:	dc.b "OPENSMPSDECK JUKEBOX",0
 Text_Driver:	dc.b "S&K SOUND DRIVER  ",0
+	endif
 Text_Songs:	dc.b " SONGS",0
+	ifdef OPENSMPS
+Text_Empty:	dc.b "NO SONGS. BUILD WITH OPENSMPS-DECK.",0
+	else
 Text_Empty:	dc.b "NO SONGS. EXPORT WITH OPENSMPSDECK.",0
+	endif
 Text_Help:	dc.b "U/D SELECT A/C/START PLAY B STOP < FADE",0
 Text_Playing:	dc.b "PLAYING ",0
 Text_Stopped:	dc.b "STOPPED",0

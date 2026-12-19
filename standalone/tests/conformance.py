@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: MIT
+"""Run actual instructions and compare state changes with the reference player."""
+
+from argparse import ArgumentParser
+from array import array
+from collections import defaultdict
+from pathlib import Path
+from statistics import median
+from struct import unpack_from
+from subprocess import Popen, PIPE, run
+import tempfile
+
+from ..assemble import assemble
+from ..build import load
+from ..image import cartridge, sample_banks, PAGE
+from ..music import prepare
+from ..spec.oracle import OP_REG_OFFSETS, PATCH_REGISTERS, SongBundle, SpecOracle
+
+
+class PSG:
+    """Maintain the four latches, even when a silent tone changes frequency."""
+
+    def __init__(self):
+        self.latched = 0
+        self.registers = [0, 15, 0, 15, 0, 15, 0, 15]
+
+    def write(self, value):
+        if value & 128:
+            self.latched = (value >> 4) & 7
+        reg = self.latched
+        if reg & 1 or reg == 6:
+            self.registers[reg] = value & 15
+        elif value & 128:
+            self.registers[reg] = (self.registers[reg] & 0x3F0) | (value & 15)
+        else:
+            self.registers[reg] = (self.registers[reg] & 15) | ((value & 63) << 4)
+
+    def state(self):
+        out = []
+        for i in range(0, 8, 2):
+            value, volume = self.registers[i:i + 2]
+            if volume == 15:
+                out.append(None)
+            elif i == 6 and value & 3 == 3:
+                out.append((value, volume, self.registers[4]))
+            else:
+                out.append((value, volume))
+        return tuple(out)
+
+
+class Chips:
+    def __init__(self):
+        self.ym = bytearray(512)
+        self.psg = PSG()
+        self.keys = defaultdict(list)
+        self.frequency = {}
+        self.dac = bytearray()
+        self.times = array("Q")
+        self.addresses = array("I")
+        self.keyed = set()
+
+    def voice(self, ch):
+        slot = ((ch & 4) << 6) | (ch & 3)
+        tl = tuple(self.ym[slot + 0x40 + i] & 127 for i in (0, 8, 4, 12))
+        return self.frequency[ch], self.ym[slot + 0xB4], tl
+
+    def state(self):
+        return {ch: self.voice(ch) for ch in self.keyed}
+
+    def write(self, frame, reg, value, time=0, address=0):
+        if reg == 512:
+            self.psg.write(value)
+            return
+        self.ym[reg] = value
+        if reg == 0x28:
+            ch = value & 7
+            if not value & 0xF0:
+                self.keyed.discard(ch)
+            else:
+                if ch in self.keyed:
+                    raise AssertionError(f"Duplicate key-on without release at {frame}, channel {ch}")
+                if value >> 4 != 15:
+                    raise AssertionError(f"Partial key-on at {frame}, channel {ch}")
+                self.keyed.add(ch)
+                slot = ((ch & 4) << 6) | (ch & 3)
+                patch = bytes(self.ym[slot + r] for r in PATCH_REGISTERS).hex()
+                ssg = tuple(self.ym[slot + 0x90 + op] for op in OP_REG_OFFSETS)
+                self.keys[frame, ch].append((*self.voice(ch), patch, ssg))
+        elif 0xA0 <= (reg & 255) <= 0xA2:
+            ch = ((reg >> 6) & 4) | (reg & 3)
+            self.frequency[ch] = ((self.ym[reg + 4] & 63) << 8) | value
+        elif reg == 0x2A and frame >= 0 and self.ym[0x2B] & 128:
+            self.dac.append(value)
+            self.times.append(time)
+            self.addresses.append(address)
+
+
+def period(pal):
+    return 228 * (313 if pal else 262)
+
+
+def simulate(trace_tool, rom, entry, frames, pal=False, fade=None):
+    """One frame can contain a pair of logical updates on a PAL console."""
+    chips = Chips()
+    actual_psg, actual_fm = [], []
+    count = frames - (frames - 1) // 6 if pal else frames
+    command = [trace_tool, rom, str(entry), str(count), str(int(pal))]
+    if fade is not None:
+        command.append(str(fade))
+    with Popen(command, stdout=PIPE) as proc:
+        for line in proc.stdout:
+            f, cycle, reg, value, source = map(int, line.split())
+            while len(actual_psg) < f:
+                actual_psg.append(chips.psg.state())
+                actual_fm.append(chips.state())
+            chips.write(f, reg, value, period(pal)*f + cycle, source)
+        if proc.wait():
+            raise AssertionError("Driver did not keep up or accessed unmapped memory")
+    while len(actual_psg) < count:
+        actual_psg.append(chips.psg.state())
+        actual_fm.append(chips.state())
+    return chips, actual_psg, actual_fm
+
+
+def reference(song, music, frames):
+    bundle = SongBundle(music.bank, psg_envs=song.volume, mod_envs=song.modulation,
+                        dac_map={n: (n, hit.rate) for n, hit in song.samples.items()})
+    events = SpecOracle(bundle).run(frames)
+    keys = {(e["frame"], e["ch"]): (e["freq"], e["pan"], tuple(e["tl"]),
+                                     e["patch"], tuple(e["ssg"]))
+            for e in events["fm_keyons"]}
+    psg = PSG()
+    by_frame = defaultdict(list)
+    for e in events["psg_writes"]:
+        by_frame[e["frame"]].append(e["val"])
+    psg_states = []
+    for f in range(frames):
+        for byte in by_frame[f]:
+            psg.write(byte)
+        psg_states.append(psg.state())
+    off = defaultdict(list)
+    for e in events["fm_keyoffs"]:
+        off[e["frame"]].append(e["ch"])
+    freqs = defaultdict(dict)
+    for e in events["fm_freq_writes"]:
+        freqs[e["frame"]][e["ch"]] = (e["blk"] << 11) | e["fnum"]
+    pans, totals = defaultdict(list), defaultdict(list)
+    for e in events["fm_pan_writes"]:
+        pans[e["frame"]].append(e)
+    for e in events["fm_tl_writes"]:
+        totals[e["frame"]].append(e)
+    fm_states, state, pan = [], {}, {}
+    levels = defaultdict(lambda: [0] * 4)
+    for f in range(frames):
+        for e in pans[f]:
+            pan[e["ch"]] = e["pan"]
+        for e in totals[f]:
+            levels[e["ch"]][(0, 8, 4, 12).index(e["reg"] & 12)] = e["val"]
+        for ch in off[f]:
+            state.pop(ch, None)
+        for ch, freq in freqs[f].items():
+            if ch in state or (f, ch) in keys:
+                state[ch] = freq
+        fm_states.append({ch: (freq, pan.get(ch, 192), tuple(levels[ch]))
+                          for ch, freq in state.items()})
+    return keys, psg_states, fm_states, events["dac_triggers"]
+
+
+def differences(label, expected, actual):
+    if isinstance(expected, list):
+        expected, actual = dict(enumerate(expected)), dict(enumerate(actual))
+    missing = sorted(k for k in expected.keys() | actual.keys() if expected.get(k) != actual.get(k))
+    if missing:
+        key = missing[0]
+        print(f"  {label} has {len(missing)} differences. First at {key}: "
+              f"expected {expected.get(key)}, got {actual.get(key)}")
+    return len(missing)
+
+
+def check_pcm(song, locations, chips, drums, pal, frames, report=True):
+    """Check hit positions and bytes independently of pauses to sequence notes."""
+    pcm = {(bank - 1) * PAGE + offset: raw for raw, (bank, offset) in locations.items()}
+    expected, observed = [], []
+    rates = {}
+    for hit in drums:
+        f = hit["frame"]
+        if pal:
+            f -= f // 6
+        if f >= frames:
+            continue
+        sample = song.samples[hit["note"]]
+        bank, offset = locations[sample.pcm]
+        start = (bank - 1) * PAGE + offset
+        expected.append((f, start))
+        rates[f, start] = sample.rate or 256
+
+    # Each write in this player follows a read from banked ROM. A new
+    # strike must start at byte zero. The sample cursor can advance over
+    # data during a busy update to keep the tail in time.
+    durations, coverage = [], []
+    start = None
+    for i, addr in enumerate(chips.addresses):
+        if addr in pcm:
+            start = addr
+            first = i
+            last = -1
+            event = chips.times[i] // period(pal), addr
+            observed.append(event)
+        if start is None or not 0 <= addr - start < len(pcm[start]):
+            raise AssertionError(f"DAC read outside a sample at 0x{addr:06X}")
+        pos = addr - start
+        if pos <= last or chips.dac[i] != pcm[start][pos]:
+            raise AssertionError(f"Incorrect PCM byte or position at 0x{addr:06X}")
+        if (chips.times[i] // period(pal) == event[0] + 1
+                and pos - last - 1 > (last + 1) // 8):
+            raise AssertionError(f"Skipped the attack of a new hit at frame {event[0]}")
+        last = pos
+        if pos and pos + 1 == len(pcm[start]) and event in rates:
+            elapsed = chips.times[i] - chips.times[first]
+            nominal = pos * (297 + 26 * (rates[event] - 1)) / 2
+            durations.append(elapsed / nominal)
+            coverage.append((i - first + 1) / (pos + 1))
+    if report and durations:
+        print(f"  Hits reaching the last byte: {len(durations)}, median duration "
+              f"{median(durations):.3f}x nominal, median {median(coverage):.1%} of bytes played")
+    return differences("DAC starts (frame, sample address)", expected, observed)
+
+
+def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False):
+    music = prepare(song, passes)
+    frames = min(65535, unpack_from(">H", music.score, 6)[0] + 5)
+    chips, psg, fm = simulate(trace, rom, entry, frames, pal)
+    expected, psg_ref, fm_ref, drums = reference(song, music, frames + int(pal))
+    if pal:
+        # The command starts update 0. VBlanks 5, 10, 15... do two updates.
+        psg_ref = [psg_ref[f + f // 5] for f in range(len(psg))]
+        fm_ref = [fm_ref[f + f // 5] for f in range(len(fm))]
+    # Two consecutive attacks can fall within a single PAL frame. Keep both.
+    hits = defaultdict(list)
+    for (f, ch), state in expected.items():
+        frame = f - f // 6 if pal else f
+        if frame < len(psg):
+            hits[frame, ch].append(state)
+    count = sum(map(len, hits.values()))
+    print(f"{song.name} ({'PAL' if pal else 'NTSC'}): {count} FM attacks, "
+          f"{len(psg)} PSG frames, {len(drums)} sample starts")
+    errors = differences("FM attacks (pitch, pan, levels, patch, SSG-EG)", hits, chips.keys)
+    errors += differences("FM sounding notes (pitch, pan, levels)", fm_ref, fm)
+    errors += differences("PSG sounding pitches and levels", psg_ref, psg)
+    errors += check_pcm(song, locations, chips, drums, pal, len(psg))
+    if fade_sweep:
+        # Sweep the fade request across a twelve-tick chord. Compare the
+        # first second, before the fade deliberately cuts off the DAC.
+        # Attenuation will change, but the attacks must stay in place.
+        span = min(60, frames)
+        stop = span - (span - 1) // 6 if pal else span
+        attacks = {k: len(v) for k, v in hits.items() if k[0] < stop}
+        for fade in range(1, min(stop, 13)):
+            faded, _, _ = simulate(trace, rom, entry, span, pal, fade)
+            errors += differences(f"FM attacks during fade from frame {fade}", attacks,
+                                  {k: len(v) for k, v in faded.keys.items()})
+            errors += check_pcm(song, locations, faded, drums, pal, stop, report=False)
+    return errors
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--chips", type=Path, required=True, help="Directory containing chips/z80.h as z80.h")
+    parser.add_argument("--deck", type=Path, help="Headless Deck JAR if passing project files")
+    parser.add_argument("--pal", action="store_true", help="Check PAL rather than NTSC")
+    parser.add_argument("--fade-sweep", action="store_true",
+                        help="Also fade from frames 1 to 12 in turn and compare attack timing")
+    parser.add_argument("--passes", type=int, default=2, help="Loop passes to score and check")
+    parser.add_argument("--compare", type=Path, help="Require this exact cartridge (built with --autoplay 1)")
+    parser.add_argument("songs", nargs="*", type=Path, help="Deck projects or packages")
+    args = parser.parse_intermixed_args()
+    tests = Path(__file__).resolve().parent
+    paths = args.songs or sorted((tests / "fixtures").glob("*.smps.json"))
+    songs = [load(path, args.deck) for path in paths]
+    front, driver = assemble(False), assemble()
+    binary = cartridge(front, driver, songs, autoplay=0, passes=args.passes)
+    if args.compare and args.compare.read_bytes() != binary:
+        raise SystemExit("Cartridge differs. Check the songs, order, --passes and build revision.")
+    locations, _ = sample_banks(songs)
+    with tempfile.TemporaryDirectory(prefix="opensmps-trace-") as tmp:
+        scratch = Path(tmp)
+        rom = scratch / "test.bin"
+        rom.write_bytes(binary)
+        trace = scratch / "chip_trace"
+        run(["cc", "-std=c11", "-O3", "-I", args.chips, tests / "chip_trace.c", "-o", trace],
+            check=True)
+        errors = sum(check(song, index, locations, trace, rom, args.pal, args.passes, args.fade_sweep)
+                     for index, song in enumerate(songs, 1))
+        if errors:
+            raise SystemExit(f"Found {errors} differences")
+
+
+if __name__ == "__main__":
+    main()
