@@ -5,7 +5,7 @@ An independently written Mega Drive Z80 music driver for the S3K dialect of
 SMPS Z80 Type 2 music that OpenSMPS-Deck exports. It runs from an
 8192-byte Z80 RAM image and follows the host contract in
 [host.md](../spec/host.md) and the format in [music.md](../spec/music.md).
-The image identifies itself as `OpenSMPS Z80 r3` at `0010h`.
+The image identifies itself as `OpenSMPS Z80 r4` at `0010h`.
 
 It was written from those two documents, public YM2612, SN76489 and Z80
 documentation, and black-box runs of the spec oracle. No other driver's
@@ -32,14 +32,16 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 
 | Range | Use |
 | --- | --- |
-| `0000h`–`1646h` | Code and tables (`CodeEnd` in the listing) |
-| `1C00h`–`1EB1h` | Nine track records of 72 bytes each, followed by globals |
-| `1EB2h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
+| `0000h`–`1AFFh` | Code and tables. `CodeEnd` is the first spare byte in the listing |
+| `1B00h`–`1BFFh` | Page-aligned ring of upcoming PCM bytes |
+| `1C00h`–`1EB3h` | Nine track records of 72 bytes each, followed by globals |
+| `1EB4h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
-Self-modifying code: `WriteFMReg` holds the current channel offset and port
-in its own operands (`SelectTrackPort`), and the DAC loop compares against a
-patched tick count. The image must stay in Z80 RAM.
+Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
+and a short service routine, `PcmDispatch` selects the pacing path, and
+the streaming loop patches its waits and tick comparisons. The interrupt
+handler counts ticks without touching the YM address latch or the ring.
 
 ## Host protocol
 
@@ -126,8 +128,8 @@ continue. Every DAC note used must have a record (no bounds check).
 envelopes through 1-based directories; envelope commands `80`–`84` as in
 music.md 9.2. DAC samples are raw unsigned 8-bit PCM in one bank. The rate
 byte gives `297 + 26 × (rate − 1)` cycles per two samples (rate 0 = 256),
-the nominal S3K timing. Each read from the 68000 window adds bus wait states
-on real hardware, so pitch can be a little lower than nominal.
+the target interval. Actual pitch depends on cartridge waits, interrupts
+and how much work each track does.
 
 ## Semantics checked against the oracle
 
@@ -152,8 +154,8 @@ These follow music.md and were confirmed with oracle probes:
 
 ## Differences from Deck's write stream
 
-For the registers the oracle traces, the state at the end of each update
-matches it. The write stream differs in these ways:
+The tests compare key events and effective chip state at update boundaries.
+The raw write stream differs in a few places.
 
 - The player can skip unchanged frequency, volume and pan writes. When a
   patch change is followed immediately by an absolute level or pan, the
@@ -164,11 +166,11 @@ matches it. The write stream differs in these ways:
   not. `EE` makes every FM channel forget its voice and frequency, so later
   writes are not skipped.
 - A fresh image is not cleared or silenced again on play.
-- While sequencing, the DAC holds its last value. The player estimates how
-  many pairs of bytes it missed and advances the sample cursor to catch up.
-  A new hit usually starts part way through an update. On that first partial
-  frame the correction is capped at one pair per eight pairs played. This
-  protects the attack when a long instrument change precedes the hit.
+- The DAC clock runs in software. Music commands can delay a write or the
+  first byte of a new hit, even when every sample byte arrives in order.
+  A DAC track retrigger can leave only a short attack of the first drum,
+  particularly on PAL's double updates. Simultaneous `EA` commands on
+  different parts can still replace one another before the first byte.
 
 ## Undefined input
 
@@ -181,19 +183,69 @@ matches it. The write stream differs in these ways:
 
 ## Timing
 
-One voice upload needs 30 YM writes. The player prepares the first set of
-voices at boot. During playback it uses a table of DAC pair counts for each
-region and rate, so changing drums never needs a division. A fade step
-changes the level before the track walk. Afterwards the driver refreshes
-only FM channels that still have the old attenuation.
+A voice upload needs 30 YM writes. At boot the player prepares the first
+voices. During play it combines adjacent volume and pan commands with a
+patch upload, caches unchanged chip state and only refreshes the channels
+that still need the new fade level. Changing the PSG3 frequency can change
+the noise even when the tone is inaudible. Invalidate both caches when a
+command can change that relationship.
 
-In the [chord test](../tests/README.md#change-all-five-voices-at-once) all
-five voices and their pan settings change every twelve ticks. Three PSG
-notes and a new drum hit land at the same time. Without a fade the latest
-first DAC byte arrived about 55,700 cycles into an NTSC frame (59,736
-cycles), or 60,700 into a PAL frame (71,364 cycles). The test models a
-90-cycle YM busy interval and three or four wait cycles per cartridge read.
-A longer string of commands or a bus stall can still overrun a frame.
+For a run of four operator writes the Z80 spends a known number of
+clocks between stores. Even with no cartridge waits, the release loop
+leaves 94 clocks from one data byte to the next. `FMWrite4Ops` leaves
+104 clocks, or 97 on the last operator. Its calls do some of the waiting.
+Inlining them would make that path too fast. For the timing background,
+see [Kabuto's hardware notes](https://plutiedev.com/mirror/kabuto-hardware-notes).
+The [CPU test](../tests/chip_trace.c) checks for at least 90 clocks
+between data writes, 38 from an operator write to a new register select
+and 14 from a select to its data. These are test margins.
+
+Consecutive `E1` flags set the same detune field before a single note.
+We use the last value and count each flag towards the parser limit.
+Long runs still give the DAC a turn every eight flags.
+
+### Playing PCM while reading the music
+
+There is only one cartridge window. During `DacRun` it points at the sample.
+While sequencing, it usually points at the music. Switching banks for
+every DAC byte would leave very little time to play it.
+
+1. `DacRun` reads three bytes for every two sent until the ring holds
+   `PCM_COUNT` bytes. Then it reads two and sends two. Both paths take
+   about the same time so the pitch doesn't jump when the buffer fills.
+   The tail path reads just the remaining bytes and drains the ring.
+2. At V-blank `DacBreak` saves the bank pointer and the number of bytes
+   left to fetch. `L'` points to the next queued byte and `E'` to the next
+   free position. They wrap within one page. A new hit empties the ring.
+3. `rst PcmSlot` gives the DAC a turn while the sequencer owns the bank.
+   The fast path plays a byte whenever one is available. For slower
+   samples `D'` accumulates the step in `C'` and a carry plays the byte.
+   With PCM off the slot costs 21 clocks including the return. Only put
+   these calls **between** complete YM writes. Each slot selects register
+   `2A` again and would redirect an outstanding data write.
+4. `DacClock` subtracts the unread count from the fetch pointer. That
+   gives the position actually heard, even at the end of the last page.
+   A new hit reserves about 1/32 of a frame for setup and the bank
+   change. The first V-blank establishes a starting position and switches
+   to the normal playback delay. Later V-blanks compare
+   the advance with the region's target in units of 1/64 byte per frame.
+   The last frame's error is weighted three times as heavily as the
+   accumulated error. Both are bounded to fit a signed word.
+5. A loop counter adjusts the wait by 13 clocks per byte. At the faster
+   rates a branch over a short run of NOPs trims it by four clocks per
+   pair. A busy frame can stretch the sound. Catching up changes the
+   wait, leaving the sample pointer alone.
+6. On a PAL double update or after a late frame, the next DAC note
+   can arrive while the previous hit is still waiting for its first
+   byte. `DacRetrigger` detects this after the parser returns. `DacPrime`
+   uses the ordinary loop for roughly an eighth of a frame, restores
+   the song bank, then lets the new hit take over. It redirects the two
+   long-sample jumps through a length check just for that burst. Holds
+   and rests leave the running sample alone.
+
+This trades some Z80 time for continuity. You can still exhaust the
+buffer or run out of time in a frame. The [load sweep](../tests/RESULTS.md)
+measures both the spacing between writes and whether the music kept up.
 
 ## Tests
 
@@ -225,6 +277,5 @@ Use `--keep DIR` to keep the trace for a specific seed, e.g.
 `--seeds 9:10 --keep "$work/seed9"`. This can use several gigabytes for a
 full run. By default the fuzzer discards each trace after comparing it.
 
-With r3, all seven oracle stimuli pass, and so do 900 runs of 1,200
-frames (NTSC, PAL and the divider group) and 300 runs of 4,000 frames.
+See [test results](../tests/RESULTS.md) for the runs on this revision.
 The oracle's trace does not include `EE` writes, so `EE` is not fuzzed.

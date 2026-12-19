@@ -14,6 +14,9 @@ Open `groove.bin` in a Mega Drive emulator. Press Start for the song list,
 A to replay, Left to fade out or B to stop. See the
 [OpenSMPS guide](standalone/README.md) to add your own songs, run the
 tests and check which parts of the music format the player supports.
+The [timing tests](standalone/tests/RESULTS.md) cover what happens to the
+drums during a five-part chord change and where each player starts to slip.
+
 The [new driver, builder and original test songs](standalone/LICENSE)
 are available under the MIT licence. The music and instruments you
 supply have their own terms.

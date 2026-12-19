@@ -7,6 +7,7 @@ image, existing save directory or audio device is required.
 
 import argparse
 from array import array
+from contextlib import contextmanager
 import ctypes as c
 import math
 import os
@@ -54,10 +55,9 @@ def frequency(values, rate):
     return (len(crossings) - 1) * rate / (crossings[-1] - crossings[0])
 
 
-def exercise(core, path, pal):
+@contextmanager
+def player(core, path, pal):
     binary = path.read_bytes()
-    check(binary[0x10000:0x1000a] == b"OSDJ\x00\x03\x00\x04\x00\x00",
-          "Use the four-song demo in the order given in standalone/README.md")
     data = c.create_string_buffer(binary)
     game = Game(os.fsencode(path), c.addressof(data), len(binary), None)
     directory = os.fsencode(path.parent)
@@ -102,11 +102,8 @@ def exercise(core, path, pal):
         av = AV()
         core.retro_get_system_av_info(c.byref(av))
         check((av.fps < 55) == pal, f"Unexpected region, {av.fps:.3f} Hz")
-        ram = core.retro_get_memory_data(2)
-        check(ram and core.retro_get_memory_size(2) >= 65536, "Core did not expose work RAM")
-        print(f"{info.name.decode()} at {av.fps:.3f} Hz, {av.rate:.1f} samples/s")
-        # RAM_Start in jukebox.asm. Cores can store the words either way round.
-        def run(frames, key=None):
+
+        def advance(frames, key=None):
             nonlocal button
             audio.clear()
             button = key
@@ -116,6 +113,25 @@ def exercise(core, path, pal):
                 core.retro_run()
                 if frame == 2:
                     button = None
+
+        yield advance, audio, av, info.name.decode(), key_a, key_b
+    finally:
+        if loaded:
+            core.retro_unload_game()
+        core.retro_deinit()
+
+
+def exercise(core, path, pal):
+    check(path.read_bytes()[0x10000:0x1000a] == b"OSDJ\x00\x03\x00\x04\x00\x00",
+          "Use the four-song demo in the order given in standalone/README.md")
+    with player(core, path, pal) as (advance, audio, av, name, key_a, key_b):
+        ram = core.retro_get_memory_data(2)
+        check(ram and core.retro_get_memory_size(2) >= 65536, "Core did not expose work RAM")
+        print(f"{name} at {av.fps:.3f} Hz, {av.rate:.1f} samples/s")
+
+        def run(frames, key=None):
+            advance(frames, key)
+            # RAM_Start in jukebox.asm. Cores can store the words either way round.
             state = bytearray(c.string_at(ram + 0x8000, 32))
             if state[14] == 4:
                 state[::2], state[1::2] = state[1::2], state[::2]
@@ -164,10 +180,6 @@ def exercise(core, path, pal):
         check(run(205)[:2] == (-1, 0), "Fade did not return to the list")
         check(rms(array('h', audio)[-12000:]) < 50, "Still playing after fade")
         print("PASS loop, song changes, tuning, pan, level, stop, restart and fade")
-    finally:
-        if loaded:
-            core.retro_unload_game()
-        core.retro_deinit()
 
 
 def main():

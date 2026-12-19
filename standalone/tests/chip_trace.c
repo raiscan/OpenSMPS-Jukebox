@@ -53,9 +53,12 @@ int main(int argc, char **argv) {
     z80_t cpu;
     uint64_t pins = z80_init(&cpu);
     unsigned bank = 0, ym = 0, last_read = 0;
+    // Each LDI copies one ROM byte into the lookahead buffer. Follow its
+    // address through RAM even when the song bank has since been selected.
+    unsigned cached_source[256] = {0};
     int period = 228 * (pal ? 313 : 262);
     int wait = 0, reads = 0, acks = 0;
-    int64_t busy = -1, address_safe = -1;
+    int64_t busy = -1, address_safe = -1, data_safe = -1;
     // A scanline of INT per VBlank. Approximate the extra bus time of a
     // cartridge read with a sequence of 3, 3, 4 cycles. This is a timing
     // stress test, not a model of all bus arbitration and VDP stalls.
@@ -80,7 +83,11 @@ int main(int argc, char **argv) {
             unsigned addr = Z80_GET_ADDR(pins);
             if (pins & Z80_RD) {
                 uint8_t value = 0xff;
-                if (addr < 0x4000) value = ram[addr & 8191];
+                if (addr < 0x4000) {
+                    value = ram[addr & 8191];
+                    if (addr >= 0x1b00 && addr < 0x1c00)
+                        last_read = cached_source[addr - 0x1b00];
+                }
                 else if (addr < 0x4004) value = now < busy ? 0x80 : 0;
                 else if (addr >= 0x8000) {
                     unsigned location = bank * 32768 + (addr & 32767);
@@ -92,16 +99,22 @@ int main(int argc, char **argv) {
                 Z80_SET_DATA(pins, value);
             } else if (pins & Z80_WR) {
                 unsigned value = Z80_GET_DATA(pins);
-                if (addr < 0x4000) ram[addr & 8191] = value;
+                if (addr < 0x4000) {
+                    ram[addr & 8191] = value;
+                    if (addr >= 0x1b00 && addr < 0x1c00)
+                        cached_source[addr - 0x1b00] = last_read;
+                }
                 else if (addr < 0x4004) {
                     unsigned port = (addr & 2) << 7;
                     if (!(addr & 1)) {
                         require(now >= address_safe, "YM register select too soon after data");
                         ym = port | value;
+                        data_safe = now + 14;
                     } else {
                         require((ym & 256) == port, "data on wrong YM port");
+                        require(now >= data_safe, "YM data too soon after register select");
                         require(now >= busy, "data written while YM2612 busy");
-                        if ((ym & 255) >= 0x30) address_safe = now + 34;
+                        if ((ym & 255) >= 0x30) address_safe = now + 38;
                         busy = now + 90;
                         printf("%d %d %u %u %u\n", frame, cycle, ym, value, last_read);
                     }

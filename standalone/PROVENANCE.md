@@ -15,7 +15,7 @@ lets us check those predictions against Deck and bring new examples into the
 comparison. The tool runs on the development machine and isn't used to make
 the ROM.
 
-The final comparison used the [OpenSMPS-Deck examples](https://github.com/raiscan/open-smps-deck/tree/3fd55b5f0b1b50423443b7881a9a36dde90329e2/examples)
+The reference comparison used the [OpenSMPS-Deck examples](https://github.com/raiscan/open-smps-deck/tree/3fd55b5f0b1b50423443b7881a9a36dde90329e2/examples)
 and the [OpenGGF audio snapshot](https://github.com/OpenGGF/OpenGGF/tree/f3175b2225ad3b15be40d9075a7bb6a4dbeae4ca).
 OpenGGF has its own [licence and notices](https://github.com/OpenGGF/OpenGGF/blob/f3175b2225ad3b15be40d9075a7bb6a4dbeae4ca/NOTICE.md).
 
@@ -40,6 +40,26 @@ Private music used for listening tests is excluded from this repository.
 This was a separation of tasks and inputs by instruction. The sessions
 shared a filesystem. This record describes our process and its limits.
 There was no independently supervised clean room or legal audit.
+
+## Measuring the drums
+
+The first build kept time by advancing the sample pointer when the Z80
+was busy with a new chord. The start of each drum could be on the right
+frame even when quite a bit of the sound in between had disappeared.
+
+Astra added a trace that follows individual bytes from cartridge reads
+to YM2612 writes, then rewrote the sample player to read ahead and serve
+the DAC between music operations. Gemini 4 Neon worked on the FM and PSG
+paths in the new assembly. We checked the changes against the same music
+and timed deliberate overloads. The [results](tests/RESULTS.md) include
+where that still goes wrong.
+
+For a separate comparison we ran the same synthetic songs through the
+existing jukebox exporter with a locally supplied game ROM. The
+[emulator probe](tests/log_ports.c) observes sound writes and their times.
+It doesn't inspect the game's implementation. That test is optional.
+Neither the ROM, its driver, the comparison cartridges nor any recorded
+game data are inputs to the standalone build.
 
 ## What goes into a build
 

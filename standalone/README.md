@@ -95,12 +95,15 @@ branches fail the build with the song name. Game sound effects, channel
 stealing, FM3 special mode and cross-song patch references are outside
 this build.
 
-The Z80 has to feed the DAC and sequence the other channels on the same
-processor. While it works on the other parts the DAC holds its last
-value. The player skips ahead in the sample to keep the drum in time.
-You can hear the difference most easily in the tails of busy drum parts.
-Timing also depends on the cartridge bus. We've tested in emulators.
-We haven't tested this on a physical Mega Drive.
+The Z80 has to play the drums and sequence the rest of the band at the
+same time. It reads ahead into a small buffer so it can keep feeding the
+DAC even while the cartridge window is showing the music bank. The player
+adjusts the wait between writes to stay in time. It keeps the samples in
+order. You can still interrupt a drum by playing another one, and changing
+lots of instruments together can push a note late. See the
+[timing results and limits](tests/RESULTS.md) before designing a song
+around the busiest cases. We've tested in emulators. We haven't tested
+this on a physical Mega Drive.
 
 ## Where's the driver?
 

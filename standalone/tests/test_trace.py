@@ -13,9 +13,32 @@ from standalone.spec.oracle import SongBundle, SpecOracle, build_synthetic_stimu
 from standalone.music import prepare
 from standalone.tests.conformance import Chips, PSG, check_pcm, period, reference
 from standalone.tests.patch_changes import chord_project
+from standalone.tests.pcm import timing
+from standalone.tests.stress import Case, measure
 
 
 class TraceTests(unittest.TestCase):
+    def test_measurement_separates_clock_error_from_jitter(self):
+        duration, jitter = timing([7, 298, 590], 12)
+        self.assertAlmostEqual(duration, 1)
+        self.assertAlmostEqual(jitter, (0.25 / 3) ** 0.5)
+        with self.assertRaisesRegex(AssertionError, "increasing"):
+            timing([5, 5, 8], 1)
+
+    def test_second_pal_update_and_key_off_are_counted_correctly(self):
+        case = Case("chord", 5, ticks=6, chords=2)
+        clocks = 3420 * 313
+        events = [(frame, 123 + frame * clocks + i * 120, 0x28, 0xf0 | ch)
+                  for frame in (0, 5) for i, ch in enumerate((0, 1, 2, 4, 5))]
+        events.insert(0, (0, 3, 0x28, 0x02))  # key off
+        row = measure(case, events, True)
+        self.assertEqual(row["attacks"], 10)
+        self.assertEqual(row["fm1_target"], 5)
+        self.assertEqual(row["fm1_drift"], 0)
+        self.assertNotIn("fm1_drift", measure(case, events[:-1], True))
+        with self.assertRaisesRegex(ValueError, "clock moved backwards"):
+            measure(case, events + events, True)
+
     def test_chord_stress_resets_every_voice_and_alternates_the_drums(self):
         with TemporaryDirectory() as scratch:
             path = Path(scratch) / "changes.smps.json"
@@ -41,13 +64,13 @@ class TraceTests(unittest.TestCase):
         chips.write(0, 0x2B, 0x80)
         for i in range(16):
             chips.write(0, 0x2A, raw[i], period(False) - (16 - i) * 300, 7*32768 + i)
-        # Sixteen bytes played. A skip of one pair is within budget.
+        # A long gap is possible. The next byte must still be byte 16.
         layout = {raw: (7, 0x8000)}
-        chips.write(1, 0x2A, raw[18], period(False) + 6000, 7*32768 + 18)
+        chips.write(1, 0x2A, raw[16], period(False) + 6000, 7*32768 + 16)
         self.assertEqual(check_pcm(song, layout, chips, hits, False, 2), 0)
-        chips.dac[-1] = raw[20]
+        chips.dac[-1] = raw[18]
         chips.addresses[-1] += 2
-        with self.assertRaisesRegex(AssertionError, "Skipped the attack"):
+        with self.assertRaisesRegex(AssertionError, "Missing PCM"):
             check_pcm(song, layout, chips, hits, False, 2)
 
     def test_raw_bank_with_untimed_loop_stops(self):
@@ -98,7 +121,7 @@ class TraceTests(unittest.TestCase):
         psg.write(0xE4)
         self.assertEqual(psg.state()[-1], (4, 2))
 
-    def test_pcm_can_skip_forward_but_must_use_the_right_bank_and_byte(self):
+    def test_pcm_must_be_contiguous_even_when_a_baseline_was_allowed_to_skip(self):
         song = Song("Probe", b"", samples={129: Sample(b"ABC", 12)})
         layout = {b"ABC": (7, 0x8000), b"XYZ": (8, 0x8000)}
         hits = [{"frame": 6, "note": 129}]
@@ -107,14 +130,17 @@ class TraceTests(unittest.TestCase):
         start = 5 * period(True)
         chips.write(5, 0x2A, 65, start, 7 * 32768)
         chips.write(5, 0x2A, 67, start + 583, 7 * 32768 + 2)
+        with self.assertRaisesRegex(AssertionError, "Missing PCM"):
+            check_pcm(song, layout, chips, hits, True, 6)
         with redirect_stdout(StringIO()) as report:
-            self.assertEqual(check_pcm(song, layout, chips, hits, True, 6), 0)
-            self.assertIn("66.7%", report.getvalue())
+            self.assertEqual(check_pcm(song, layout, chips, hits, True, 6, allow_skips=True), 0)
+            self.assertIn("2 played, 1 skipped", report.getvalue())
             chips.dac[1] = 66
             with self.assertRaisesRegex(AssertionError, "Incorrect PCM byte"):
                 check_pcm(song, layout, chips, hits, True, 6)
             # Even a byte-perfect copy of another sample isn't this hit.
-            chips.dac[:] = b"XZ"
+            chips.dac[:] = b"XY"
+            chips.addresses[1] -= 1
             for i in range(2):
                 chips.addresses[i] += 32768
             self.assertGreater(check_pcm(song, layout, chips, hits, True, 6), 0)

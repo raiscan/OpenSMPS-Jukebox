@@ -3,6 +3,7 @@
 Run these commands from the repository root. The first check needs Python
 3.10 or later. The second adds the Deck CLI. For the third you'll also need
 the bundled AS tools, a C11 compiler called `cc` and one external header.
+See [the results and known limits](RESULTS.md) for the measurements.
 
 ## Check the cartridge builder
 
@@ -69,6 +70,14 @@ python3 -m standalone.tests.conformance --chips "$CHIPS" --compare groove.bin \
     --passes 24 "$SONGS/groove-loop.native.smps.json"
 ```
 
+Use `--play-rom FILE` instead of `--compare FILE` to test a cartridge made by
+Deck. Give the same songs in the same order, with the same patches, samples
+and loops. This runs the driver and follows the pointers from the supplied
+image. The music and note display can be packed differently. The driver must
+match this checkout. The optional `--baseline-driver OLDER.bin` substitutes
+an earlier standalone image in a fresh build and reports any skipped PCM
+bytes. Use it for measuring the old player. The normal test fails on a skip.
+
 [chip_trace.c](chip_trace.c) loads the Z80 image and mailbox from each
 cartridge, runs the CPU and records chip writes with their frame and cycle.
 [conformance.py](conformance.py) checks the following against the reference.
@@ -84,17 +93,36 @@ On PAL, two updates can land in one display frame. The check keeps both
 FM attacks in order and compares the final sounding state of each frame.
 
 The test models a scanline of INT, 262 or 313 lines of 228 Z80 clocks,
-a YM busy interval and repeating 3, 3, 4 clock waits for banked reads.
+a [YM busy interval and register timing checks](../driver/README.md#timing)
+and repeating 3, 3, 4 clock waits for banked reads.
 Those are approximations. The 68000, VDP and analogue output aren't simulated.
 There are also [hardware timing notes](https://plutiedev.com/mirror/kabuto-hardware-notes)
 worth reading if you want to repeat this on a console.
 
-A drum hit can interrupt another. Even when a hit runs to completion, the
-driver can advance over some bytes while it is busy sequencing notes.
-The test prints the median duration and fraction of PCM bytes played for
-hits that reached their final byte. It doesn't count interrupted or skipped
-tails in those medians. A passing comparison is no substitute for listening
-to the whole cartridge.
+A drum can interrupt another. The trace follows cartridge addresses
+through the buffer so it can tell two identical sample bytes apart. It
+checks each hit from the first byte to the last one heard, even if the
+next hit cuts it short. The test reports gaps between writes in Z80 clocks.
+Only hits reaching their final byte count towards the median duration.
+
+### Check the sample clock and the ends of the banks
+
+```sh
+python3 -m standalone.tests.pcm --chips "$CHIPS"
+python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates
+```
+
+This sends known data through the short tail paths, the lookahead threshold,
+the 256-byte wrap and the last byte of a full bank. Ten one-second tones
+exercise rates from `01` through `FF` and `00`. We check every byte, limit
+the duration error to 1% on those isolated tones and report the variation
+around a straight line between the first and last writes. That last figure
+helps pick out a wavering pitch even when the average speed looks fine.
+The second command tries every rate byte, including the slowest one at
+`00`. Both commands run the test in PAL and NTSC. They also put two
+drums on consecutive updates 5 and 6, where PAL has to start both
+within one display frame. These 40 pairs cover short and long first
+hits at four rates. The second hit has to reach its final byte.
 
 ## Change all five voices at once
 
@@ -112,12 +140,82 @@ python3 -m standalone.tests.conformance --chips "$CHIPS" --fade-sweep "$song"
 python3 -m standalone.tests.conformance --chips "$CHIPS" --fade-sweep --pal "$song"
 ```
 
-The first run in each region checks all 60 FM attacks and 12 drum starts,
-including the amount of the attack the player can skip in the first
-partial frame. The next twelve runs move the start of a fade one frame
+The first run in each region checks all 60 FM attacks, 12 drum starts
+and the bytes between hits. The next twelve runs move the start of a fade one frame
 at a time and check the FM and drum timing during the first second. That
 catches the case where the fade sends all the volume writes a second time
 and the drum slips into the next frame.
+
+To repeat the r4 measurements in [the drum table](RESULTS.md#what-happened-to-the-drums)
+use the same chord project and two more songs. Set `OLD` to an r3 Z80
+image and add `--baseline-driver "$OLD"` in place of `--fade-sweep`
+when measuring that version.
+
+```sh
+for region in "" "--pal"
+do
+  python3 -m standalone.tests.conformance --chips "$CHIPS" --deck "$DECK" \
+    $region --passes 4 --fade-sweep "$SONGS/groove-loop.native.smps.json" \
+    "$song" "$EXAMPLES/dac-percussion.smps.json" || exit 1
+done
+```
+
+## Find the first late note
+
+Run the same load with progressively more patch changes, less time between
+chords, more commands per note, or one sustained PCM tone under the chords.
+Each line of the sweep describes a separate song in one region. Failed
+deadlines are part of this experiment. Check `matched` in the JSON, as the
+command runs through to the end even when a note is late.
+
+```sh
+python3 -m standalone.tests.stress --sweep "$CHIPS" > sweep.jsonl
+python3 -m standalone.tests.stress --generate "$work/songs"
+```
+
+The second command saves the same songs as small native Deck projects. To
+compare two real cartridge builds, run this from the repository root with
+a version of Deck that includes the standalone exporter. The second build
+is optional and needs your own supported ROM. Keep it and the resulting
+cartridges private.
+
+```sh
+mkdir "$work/open" "$work/game"
+for song in "$work/songs"/*.smps.json
+do
+  name=$(basename "$song" .smps.json)
+  java -jar "$DECK" rom-jukebox "$work/open/$name.bin" "$song" --autoplay 1 || exit 1
+  if [ -n "$GAME_ROM" ]; then
+    java -jar "$DECK" rom-jukebox "$work/game/$name.bin" "$song" --rom "$GAME_ROM" --autoplay 1 || exit 1
+  fi
+done
+```
+
+### Time the sound ports in BlastEm
+
+Use a fresh local checkout of [libretro/BlastEm](https://github.com/libretro/blastem/tree/b910633a2564a167939891c1c66b8b8de0c6f22f)
+at that revision. Set `BLASTEM` to its absolute path. These Linux commands
+use GNU ld's `--wrap` option to record the chip register, value and master
+clock. Keep link-time optimisation off so the linker can see both calls.
+The emulator and wrapper are only needed for this comparison.
+
+```sh
+cc -std=gnu11 -O2 -fPIC -I"$BLASTEM" -c standalone/tests/log_ports.c -o "$work/log_ports.o"
+make -C "$BLASTEM" -j4 NOLTO=1 libblastem.so \
+  LIBLDFLAGS="-Wl,--version-script=link.T -Wl,-Bsymbolic -Wl,--wrap=ym_data_write,--wrap=psg_write $work/log_ports.o"
+python3 -m standalone.tests.stress --benchmark "$BLASTEM/libblastem.so" "$work/open" > open.jsonl
+if [ -n "$GAME_ROM" ]; then
+  python3 -m standalone.tests.stress --benchmark "$BLASTEM/libblastem.so" "$work/game" > game.jsonl
+fi
+```
+
+Each run loads a trusted local core in a fresh process. The probe observes
+the sound ports for 420 video frames. The report gives the FM attack count,
+the time from the first FM1 key-on to the last relative to the score, the
+largest spread within a chord, and DAC writes. The two tone tests also
+report their duration relative to the original PCM and the gaps between
+writes. The two drivers encode the samples differently. Compare the timing
+of those tones, leaving the byte-by-byte check to the standalone trace.
 
 ## Run the whole cartridge
 
