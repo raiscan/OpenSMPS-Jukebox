@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Writes Jukebox/icons.bin: the note view's 8x8 icons as 4bpp tiles, then
 one AND mask per icon (0 where the icon draws, F where it is transparent).
 
