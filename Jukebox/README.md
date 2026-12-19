@@ -1,13 +1,14 @@
-# OpenSMPSDeck jukebox front end
+# OpenSMPS-Deck jukebox front end
 
 A small Mega Drive program that boots to a song list and plays songs on the
 Sonic & Knuckles Z80 sound driver. While a song plays, a Mario Paint-style
-note view scrolls the song's notes past a playhead. [OpenSMPSDeck](https://github.com/raiscan/open-smps-deck)
-uses it for its `rom jukebox` export, which is a fast way to test songs on
+note view scrolls the song's notes past a playhead. [OpenSMPS-Deck](https://github.com/raiscan/open-smps-deck)
+uses it for its `rom-jukebox` export, which is a fast way to test songs on
 hardware or a flash cart.
 
-`jukebox.asm` is original code. It contains no retail code or data. The
-exporter completes the image from the player's verified locked-on S3&K ROM.
+[`jukebox.asm`](jukebox.asm) is original code under the [MIT licence](../LICENSE).
+It contains no retail code or data. The exporter completes the image from
+the player's verified locked-on S3&K ROM.
 The result is a personal-use image and must not be redistributed.
 
 ## Build
@@ -17,7 +18,7 @@ lua buildJukebox.lua
 ```
 
 This writes `Jukebox/jukebox.bin` (the front end) and `Jukebox/jukebox.lst`.
-OpenSMPSDeck pins the front end by SHA-256 in `upstream/s3k-jukebox.lock.json`.
+OpenSMPS-Deck pins the front end by SHA-256 in `upstream/s3k-jukebox.lock.json`.
 
 `font.bin` holds 95 tiles (ASCII 0x20–0x7E) converted from the public-domain
 X11 misc-fixed 5x8 font by `tools/make_font.py`. `icons.bin` holds the note

@@ -1,9 +1,10 @@
+; SPDX-License-Identifier: MIT
 ; ===========================================================================
-; OpenSMPSDeck S3K jukebox front end
+; OpenSMPS-Deck S3K jukebox front end
 ; ===========================================================================
 ; Boots to a song list and plays songs on the Sonic & Knuckles Z80 sound
 ; driver. This file holds original code and no retail code or data. The
-; OpenSMPSDeck exporter completes the image from the player's verified
+; OpenSMPS-Deck exporter completes the image from the player's verified
 ; retail ROM:
 ;
 ;   JB_Driver    the decompressed 8 KB Z80 driver image (Z80 RAM 0000-1FFF)
@@ -22,7 +23,7 @@
 ; updates the same way the driver does, including its PAL double updates, so
 ; the view needs no Z80 bus access while the song plays.
 ;
-; See Jukebox/README.md for the manifest layout. OpenSMPSDeck reads
+; See Jukebox/README.md for the manifest layout. OpenSMPS-Deck reads
 ; jukebox.lst to locate the labels marked "exporter contract".
 ; ===========================================================================
 
