@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Convert the public-domain X11 misc-fixed 5x8 font to Mega Drive 4bpp tiles.
 
 Writes 95 tiles (ASCII 0x20-0x7E), 32 bytes each. Ink uses colour 1 and
