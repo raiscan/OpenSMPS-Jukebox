@@ -92,6 +92,15 @@ int main(int argc, char **argv) {
                         last_read = cached_source[addr - 0x1b00];
                 }
                 else if (addr < 0x4004) value = now < busy ? 0x80 : 0;
+                else if (addr == 0x7f08) {
+                    // 224-line, non-interlaced V counter. VBlank starts
+                    // at 224. The low byte jumps back by 6 or 57 in
+                    // blanking. Allow three clocks for the bus read.
+                    int lines = pal ? 313 : 262;
+                    int line = (224 + cycle / 228) % lines;
+                    value = line > (pal ? 258 : 234) ? line - lines : line;
+                    wait = 3;
+                }
                 else if (addr >= 0x8000) {
                     unsigned location = bank * 32768 + (addr & 32767);
                     require(location < size, "ROM read out of range");

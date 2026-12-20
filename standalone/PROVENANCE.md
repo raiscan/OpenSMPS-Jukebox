@@ -61,8 +61,15 @@ Z80 queues that first attack and feeds it to the DAC between instrument
 writes. The player also prepares voice addresses and sample clocks at
 boot and reuses unchanged operator and PSG settings. We kept the original
 18 tests and added four variations, a count of actual noise restarts
-and a way to vary the cost of cartridge reads. The [r5 results](tests/RESULTS.md)
+and a way to vary the cost of cartridge reads. The [r5 results](tests/RESULTS.md#two-chords-in-one-pal-frame)
 include the first late hit under the extra load.
+
+A pitched sample then exposed a different problem. The note wavered
+even when every byte arrived in order. In r6 we timed a synthetic sine
+wave both alone and under changing chords. We replaced the frame-by-frame
+speed correction with deadlines based on the VDP line counter. The two
+CPU harnesses now supply the counter, and the [PCM test](tests/pcm.py)
+checks how much a short part of the note can stretch or shrink.
 
 For a separate comparison we ran the same synthetic songs through the
 existing jukebox exporter with a locally supplied game ROM. The

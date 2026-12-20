@@ -13,6 +13,14 @@ without further bus requests during normal playback. The host stops by
 reloading the idle image. A frame is a VBlank interrupt. NTSC gets one
 music update per frame. PAL gets one extra update every fifth frame.
 
+**Video mode for PCM from r6 onwards.** Keep the VDP in non-interlaced
+224-line mode with the H/V counter running freely, as in this jukebox.
+The Z80 reads the vertical counter at `7F08h` to pace DAC writes. Allow
+262 lines per NTSC frame or 313 per PAL frame, 228 Z80 clocks per line.
+The region byte must match the display. Latching the counter, changing
+the line count or using a host without a working V counter can change
+the pitch. The mailbox and music data formats are unchanged.
+
 | Address (hex) | Meaning |
 | --- | --- |
 | 1FF0 | Command. 00 idle, 01 play, E1 fade, FF stop. Clear after taking it. |

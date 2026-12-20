@@ -18,9 +18,11 @@
 ; Register conventions:
 ;   IX   current track
 ;   HL   stream pointer while a track's byte stream is parsed
-;   AF'  scratch for the YM write helpers only
-;   B'   ParseUnit flag budget
-;   HL', C', DE'  PCM cursor and pacing while sequencing
+;   I    ParseUnit flag budget (interrupt mode 1 never consults I)
+;   AF'  scratch for YM writes, preserved across RST 28h
+;   BC'  PCM ring reader, HL' deadline, DE' scanlines per byte
+;        DacPrime borrows L', C' and D' for a pending double hit
+;   AF   dead at every RST 28h, even when PCM is off
 ;   IY   unused
 
 	cpu	z80
@@ -29,15 +31,21 @@
 ; ---------------------------------------------------------------------------
 ; Tunables
 ; ---------------------------------------------------------------------------
-IRQ_PAD		equ	20	; djnz passes that hold the V-blank handler past the INT pulse
+IRQ_PAD		equ	12	; djnz passes that hold the V-blank handler past the INT pulse
 FADE_RATE	equ	3	; music updates per fade step
 FADE_STEPS	equ	72	; fade steps before silence (72*3 = 216 updates)
 FADE_DAC_CUT	equ	24	; fade step at which DAC playback stops
 MAX_DEPTH	equ	4	; F8 call nesting depth per track
 PARSE_GUARD	equ	250	; coordination flags per stream unit before a track is stopped
 PCM_CACHE	equ	1B00h	; page aligned, separate from track state
-PCM_COUNT	equ	176	; headroom for a full five-voice change
-PCM_ON		equ	0F5h	; PUSH AF
+PCM_COUNT	equ	253	; leave two final fetches and one empty sentinel
+; The fastest streams need a limit on what one track can spend
+; before the other tracks get their turn and we can refill the ring.
+BURST_RATES	equ	9	; rate codes 01h..09h
+PCM_RESERVE	equ	64	; keep visits short in the last quarter page
+PCM_EARLY	equ	192	; delta 0..191 late/due, -64..-1 early
+PAIR_RATES	equ	26	; higher rates in the directory mean longer waits
+PCM_ON		equ	0D9h	; EXX
 PCM_OFF		equ	0C9h	; RET
 FRAME_NTSC	equ	262*228	; Z80 cycles per V-blank
 FRAME_PAL	equ	313*228
@@ -45,6 +53,7 @@ FRAME_PAL	equ	313*228
 ; ---------------------------------------------------------------------------
 ; Hardware
 ; ---------------------------------------------------------------------------
+VCOUNT		equ	7F08h	; VDP V counter, 224 visible lines (see host.md)
 YM_ST		equ	4000h	; YM2612 status (read)
 YM_A0		equ	4000h	; part I address
 YM_D0		equ	4001h	; part I data
@@ -178,15 +187,9 @@ _ram		set	_ram+size
 	rvar	DacDir,2
 	rvar	DacPtr,2	; streaming state
 	rvar	DacLeft,2	; bytes still to fetch from the cartridge
-	rvar	DacStart,2	; next address on the previous interrupt
-	rvar	DacExpect,2	; bytes per frame in 10.6 fixed point
-	rvar	DacPhase,2	; outstanding time in the same units
-	rvar	DacDelay,1	; streaming loop count adjusted once per frame
-	rvar	DacPace,1	; strobe increment during the track walk
-	rvar	DacPartial,1	; the first interval is shorter than a full frame
 	rvar	DacRate,1
 	rvar	DacBank,1
-	rvar	DacActive,1
+	rvar	DacActive,1	; 0 off, 1 pending, 2 streaming
 	rvar	MusicBank,1
 	rvar	CurBank,1	; bank register shadow
 	rvar	BankValid,1	; must follow CurBank
@@ -229,22 +232,19 @@ Reset:
 	jp	Init
 
 	org	10h
-	db	"OpenSMPS Z80 r5",0	; identification for the packager
+	db	"OpenSMPS Z80 r6",0	; identification for the packager
 
 ; RST at safe boundaries between chip writes. The inactive slot is a
-; single RET (21 clocks including the RST). An active slot saves AF
-; before it tests the queue in the alternate registers. B' is reserved
-; for the parser. AF' may be holding a register address.
+; single RET (21 clocks including RST). Dispatch through the shadow
+; registers when active. The slot can change the YM address latch and
+; clobbers AF. Never insert one between an address and its data byte.
 	org	28h
 PcmSlot:
-	push	af
 	exx
-	ld	a,e
-	cp	l
 PcmDispatch:
-	jp	nz,PcmPaced
+	jp	PcmPaced
+PcmReturn:
 	exx
-	pop	af
 	ret
 
 	if $ > 38h
@@ -260,6 +260,10 @@ Irq:
 	ld	a,(ST_TICKS)
 	inc	a
 	ld	(ST_TICKS),a
+	; Redirect the short branch at the end of a PCM pair. Let the
+	; foreground finish both bytes before handing back the bank.
+	ld	a,DacBreak-DacTickCmp-2
+	ld	(DacTickCmp+1),a
 	push	bc
 	ld	b,IRQ_PAD
 .pad:	djnz	.pad
@@ -364,11 +368,6 @@ ServiceTick:
 	ld	a,(Playing)
 	or	a
 	ret	z
-	; A long update can leave two ticks to service before we get
-	; back to the streaming loop. Count both against the sample clock.
-	ld	a,(PcmSlot)
-	cp	PCM_ON
-	call	z,DacClock
 	call	MusicService
 	ld	a,(Region)
 	or	a
@@ -466,6 +465,13 @@ CmdPlay:
 	ld	(PcmSlot),a
 	ld	a,(MB_REGION)
 	ld	(Region),a
+	or	a
+	ld	a,6
+	jr	z,.ntsc
+	ld	a,57
+.ntsc:	ld	(PcmBack+1),a
+	ld	(IdleWrap+1),a
+	ld	(SlowWrap+1),a
 	ld	a,5
 	ld	(PalCount),a
 	ld	hl,(MB_PSGENV)
@@ -794,12 +800,11 @@ FMExpire:
 	cp	96
 	jp	nc,.wrap
 .lut:	add	a,a			; 0..190
-	add	a,FMNoteTable&0FFh
 	ld	l,a
 	ld	h,FMNoteTable>>8
 	ld	a,(hl)
 	ld	(ix+TR_BASE),a
-	inc	hl
+	inc	l
 	ld	h,(hl)
 	ld	(ix+TR_BASE+1),h
 	ld	l,a
@@ -822,7 +827,7 @@ FMExpire:
 	; attack it costs less to send both pitch bytes than to check
 	; the cache first. Ties and sustains still use FMWriteFreq.
 	rst	PcmSlot
-	; PcmWrite returns in 28 clocks. Keep the 63 clocks here
+	; PcmHead returns in 28 clocks. Keep the 63 clocks here
 	; (including the load via B) before the key-off data write.
 	ld	b,(ix+TR_CHAN)
 	ld	a,28h
@@ -1007,25 +1012,8 @@ IndexVoices:
 	pop	hl
 	ret
 
-; Uploads voice A from the song's voice table (EF on FM).
-; Use the chip's busy intervals to store the voice and track state.
-; No status polls are needed in this fixed sequence of register writes.
-FMLoadVoice:
-	cp	VOICE_INDEX_SIZE
-	jr	nc,.compute
-	add	a,a
-	add	a,VoiceIndex&0FFh
-	ld	l,a
-	ld	h,VoiceIndex>>8
-	ld	a,(hl)
-	inc	l
-	ld	h,(hl)
-	ld	l,a
-	ld	a,h
-	or	a
-	ret	z
-	jr	.patch
-.compute:
+; For the remaining IDs compute the address on demand.
+ComputeVoice:
 	ld	de,(VoiceTbl)
 	ld	l,a
 	ld	a,d
@@ -1041,7 +1029,27 @@ FMLoadVoice:
 	add	hl,hl			; 24n
 	add	hl,bc			; 25n
 	add	hl,de			; HL = &voice[0]
-.patch:	ld	e,(ix+TR_PORT)
+	jr	UploadVoice
+
+; Uploads voice A from the song's voice table (EF on FM).
+; Use the chip's busy intervals to store the voice and track state.
+; No status polls are needed in this fixed sequence of register writes.
+FMLoadVoice:
+	cp	VOICE_INDEX_SIZE
+	jr	nc,ComputeVoice
+	add	a,a
+	add	a,VoiceIndex&0FFh
+	ld	l,a
+	ld	h,VoiceIndex>>8
+	ld	a,(hl)
+	inc	l
+	ld	h,(hl)
+	ld	l,a
+	ld	a,h
+	or	a
+	ret	z
+UploadVoice:
+	ld	e,(ix+TR_PORT)
 	ld	d,YM_A0>>8		; DE = 4000h (part I) or 4002h (part II)
 	; The four maximum-rate writes only shorten a release in progress.
 	; If the channel is still keyed, the new rates will replace them
@@ -1182,11 +1190,10 @@ FMForceRelease:
 
 ; Write +0, +8, +4 and +C in slot order. HL advances over the four
 ; bytes. A' holds the first register on entry, A the next on return.
-; Give the DAC the first busy interval. From the DAC data write,
-; even the 24-clock PcmReturn path, ADD (7), CALL (17) and the 42
-; clocks to the slot's data write give 90 with no ROM waits. Later
-; slots take 66 clocks plus CALL and ADD. PUSH/POP AF in FMWriteOp
-; supply part of that delay.
+; Give the DAC the first busy interval. From the PcmHead write to
+; the next operator's data byte takes 28 clocks to return, EX AF (4),
+; ADD (7), CALL (17) and the first 42 clocks of FMWriteOp. The next
+; slots take 66 clocks plus CALL and ADD. Keep PUSH/POP AF for timing.
 FMWrite4Ops:
 	ex	af,af'
 	ld	(de),a
@@ -1196,8 +1203,8 @@ FMWrite4Ops:
 	inc	hl
 	ld	(de),a
 	dec	e
-	ex	af,af'
 	rst	PcmSlot
+	ex	af,af'
 	add	a,8
 FMOp2:	call	FMWriteOp
 	sub	4
@@ -1463,7 +1470,6 @@ PSGExpire:
 	ld	h,d
 	ld	l,e
 	ld	b,0
-	or	a
 	sbc	hl,bc			; HL = last attack, DE = new stream
 	rst	PcmSlot
 .same:	ld	a,(de)
@@ -1499,7 +1505,9 @@ PSGExpire:
 	ld	(ix+TR_NOTE),c
 	ld	a,c
 	call	PSGNewPitch
-	call	AddDetune
+	ld	a,(ix+TR_DETUNE)
+	or	a
+	call	nz,DetuneOffset
 	jp	PSGWritePeriod
 .different:
 	dec	c			; CPI left one byte for the duration?
@@ -1603,35 +1611,35 @@ PSGExpire:
 .rsil:	jp	PSGSilenceRest
 
 ; TR_BASE = period for TR_NOTE + TR_KEY, clamped to the 84-entry table.
-; TR_NOTE - 81h is in 0..94, so 8-bit add + carry/sign handles signed TR_KEY.
+; n = TR_NOTE - 81h is in 0..94. With a signed key offset, n+key
+; is in -128..221. Values in 0..83 always fit. At 128..255 only
+; a negative key can indicate underflow, so consult it on overflow.
 PSGNoteFreq:
 	ld	a,(ix+TR_NOTE)
 PSGNewPitch:
-	sub	81h			; 0..94
-	ld	e,a
-	ld	a,(ix+TR_KEY)
-	or	a
-	jp	m,.neg
-	add	a,e			; 0..221, never carries
-.chk:	cp	84
-	jr	c,.index
-	ld	a,83
-	jr	.index
-.neg:	add	a,e			; carry <=> signed sum >= 0
-	jr	c,.chk
-	xor	a
+	sub	81h
+	add	a,(ix+TR_KEY)
+	cp	84
+	jr	nc,.clamp
 .index:	add	a,a
-	ld	e,a
-	ld	d,0
-	ld	hl,PSGPeriodTable
-	add	hl,de
+	add	a,PSGPeriodTable&0FFh
+	ld	l,a
+	ld	h,PSGPeriodTable>>8
 	ld	a,(hl)
 	ld	(ix+TR_BASE),a
-	inc	hl
+	inc	l
 	ld	h,(hl)
 	ld	(ix+TR_BASE+1),h
 	ld	l,a
 	ret
+.clamp:	or	a
+	jp	p,.high
+	bit	7,(ix+TR_KEY)
+	jr	z,.high
+	xor	a
+	jr	.index
+.high:	ld	a,83
+	jr	.index
 
 ; Writes the tone period (base + detune + modulation) when it changed. In
 ; noise mode PSG3 writes its period only for tone-3-clocked noise.
@@ -1940,9 +1948,8 @@ ParseFM:
 	rst	PcmSlot
 	jr	ParseSettings
 .same:	inc	hl
-	exx
-	ld	b,PARSE_GUARD-1
-	exx
+	ld	a,PARSE_GUARD-1
+	ld	i,a
 	ld	a,(hl)
 	inc	hl
 	jp	ParseNext
@@ -2048,9 +2055,7 @@ ParseSettings:
 	set	7,b			; restore the full flag budget for DoFlag
 	ld	c,a
 	ld	a,b
-	exx
-	ld	b,a
-	exx
+	ld	i,a
 	ld	a,c
 	jr	ParseFlag
 
@@ -2061,15 +2066,16 @@ ParseUnit:
 	inc	hl
 ParseFirst:
 	cp	0E0h
-	jr	c,ParseEvent		; no leading flags, skip EXX setup
-	exx
-	ld	b,PARSE_GUARD
-	exx
+	jr	c,ParseEvent		; no leading flags, skip guard setup
+	ld	c,a
+	ld	a,PARSE_GUARD
+	ld	i,a
+	ld	a,c
 ParseFlag:	call	DoFlag
 	rst	PcmSlot
-	exx
-	dec	b
-	exx
+	ld	a,i
+	dec	a
+	ld	i,a
 	jr	z,ParseGuard
 	ld	a,(hl)
 	inc	hl
@@ -2347,9 +2353,8 @@ EnvLookup:
 
 ; Ends the track (F2/E3 and error stops). Preserves HL.
 StopTrack:
-	exx
-	ld	b,1			; finish ParseUnit at this flag
-	exx
+	ld	a,1
+	ld	i,a
 	res	F_ACTIVE,(ix+TR_FLAGS)
 	ld	a,(ix+TR_KIND)
 	cp	K_FM
@@ -2424,19 +2429,17 @@ cfDetune:
 	ld	a,(hl)
 	cp	0E1h
 	jr	nz,.apply
-	exx
-	dec	b
-	ld	a,b
-	exx
+	ld	a,i
+	dec	a
+	ld	i,a
 	jr	z,.last
 	inc	hl
 	and	7
 	jr	nz,cfDetune
 	rst	PcmSlot
 	jr	cfDetune
-.last:	exx
-	inc	b			; ParseUnit accounts for the last flag
-	exx
+.last:	inc	a
+	ld	i,a
 .apply:	ld	(ix+TR_DETUNE),c
 	res	F_FCACHE,(ix+TR_FLAGS)
 	ret
@@ -2603,10 +2606,8 @@ cfVoice:
 	ld	(ix+TR_VOICEID),a
 	; Many clips open with EF patch followed by E4 level, E0 pan and/or
 	; E6 delta. Fold any immediately following E4/E0/E6 into the first
-	; upload instead of sending redundant YM writes, respecting B' budget.
-.fuse:	exx
-	ld	a,b
-	exx
+	; upload instead of sending redundant YM writes, respecting the flag budget.
+.fuse:	ld	a,i
 	cp	2
 	jr	c,.upload
 	ld	a,(hl)
@@ -2616,9 +2617,9 @@ cfVoice:
 	jr	z,.fe0
 	cp	0E6h
 	jr	nz,.upload
-	exx
-	dec	b
-	exx
+	ld	a,i
+	dec	a
+	ld	i,a
 	inc	hl
 	ld	e,(hl)
 	inc	hl
@@ -2634,9 +2635,9 @@ cfVoice:
 	xor	a
 .fe6s:	ld	(ix+TR_VOL),a
 	jr	.fuse
-.fe4:	exx
-	dec	b
-	exx
+.fe4:	ld	a,i
+	dec	a
+	ld	i,a
 	inc	hl
 	ld	a,(hl)
 	inc	hl
@@ -2644,9 +2645,9 @@ cfVoice:
 	and	7Fh
 	ld	(ix+TR_VOL),a
 	jr	.fuse
-.fe0:	exx
-	dec	b
-	exx
+.fe0:	ld	a,i
+	dec	a
+	ld	i,a
 	inc	hl
 	ld	a,(ix+TR_PAN)
 	and	3Fh
@@ -3024,15 +3025,27 @@ DacPrime:
 	; Keep the outgoing rate. Slots use its phase increment. When
 	; there are few active tracks the remaining bytes need a timed
 	; drain, even if the replacement uses a much slower clock.
-	ld	a,(DacPace)
-	exx
+	ld	a,(DacRate)
+	dec	a
+	ld	l,a
+	ld	h,QuarterFrameBytes>>8
+	ld	d,(hl)			; whole bytes in a quarter frame
+	ld	a,d
+	cp	30h
+	ld	a,255
+	jr	nc,.paced
+	ld	a,d
+	add	a,a
+	add	a,a
+	cp	50h
+	jr	c,.paced
+	add	a,d
+.paced:	exx
 	ld	c,a
 	exx
 	ld	a,(DacBank)
 	call	SelectBank
-	; Match the streaming burst: round up to a pair, then include
-	; the last slot. Even at the fastest PAL rate this is 61 bytes.
-	ld	a,(DacExpect+1)
+	ld	a,d
 	srl	a
 	inc	a
 	and	0FEh
@@ -3098,16 +3111,19 @@ PcmHeadPaced:
 	ld	d,a
 	jp	nc,PcmReturn
 PcmHead:
-	; The shortest gap is DEC E and EX AF,AF' after an operator
-	; write, then 88 clocks through RST to the DAC data write.
+	; Pad by 17 clocks. DEC E after an operator write plus the RST,
+	; dispatch and stores give 90 clocks between data bytes. The
+	; read is padding, independent of the value of the busy flag.
+	ld	a,(YM_ST)
+	or	a
 	ld	a,2Ah
 	ld	(YM_A0),a
 	ld	a,(hl)
 	inc	l
 	ld	(YM_D0),a
 	jr	z,.done
+	ld	a,0			; seven clocks for the next YM write
 	exx
-	pop	af
 	ret
 .done:	ld	a,PCM_OFF
 	ld	(PcmSlot),a
@@ -3119,13 +3135,10 @@ PcmHead:
 ; An uninterrupted sample gets the whole streaming loop as usual.
 DacRetrigger:
 	ld	c,a
-	ld	a,(PcmSlot)
-	cp	PCM_OFF
-	jr	nz,.play
 	ld	a,(DacActive)
-	or	a
-	jp	nz,DacPrime
-.play:	ld	a,c
+	dec	a
+	jp	z,DacPrime
+	ld	a,c
 ; A = DAC note (81h = first record). Starts or restarts the sample.
 DacTrigger:
 	ld	c,a
@@ -3189,253 +3202,159 @@ DacTrigger:
 	ld	(HeadDelay+1),a
 	ld	a,(hl)
 	ld	(DacRate),a
-	dec	a			; table runs in order of delay, 01..FF,00
-	add	a,a
-	ld	l,a
-	ld	a,BytesPerFrame>>8
-	adc	a,0
-	ld	h,a
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	ld	(DacExpect),de
-	; In an ordinary sustain, each slot represents about 250 clocks.
-	; Some attacks take longer. Reserve all the available slots for
-	; fast drum hits, where a missed slot makes the biggest difference.
-	; Scale the byte rate to an 8-bit phase increment, saturating
-	; at one byte per opportunity for the faster sample rates.
-	ld	a,d
-	cp	30h
-	ld	a,255
-	jr	nc,.paced
-	ld	h,d
-	ld	l,e
-	add	hl,hl
-	add	hl,hl
-	ld	a,d
-	cp	14h
-	jr	c,.scaled
-	add	hl,de
-.scaled:
-	ld	a,h
-.paced:	ld	(DacPace),a
-	; Fast samples use every slot. Bypass the phase accumulator in
-	; that case. The slot stays off until the first bank prefetch.
-	ld	hl,PcmPaced
-	cp	255
-	jr	nz,.dispatch
-	ld	hl,PcmWrite
-.dispatch:
-	ld	(PcmResume+1),hl
-	; Reserve about 1/32 frame for switching banks and setting up
-	; the next track walk. D is the high byte of DacExpect. Express
-	; this allowance in sample time so it scales with the rate.
-	ld	l,d
-	ld	h,0
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	ld	(DacPhase),hl
-	; With the trim centred, one extra DJNZ iteration gives the closest
-	; initial interval. Leave rates FF and 00 alone (00 means 256).
-	ld	a,(DacRate)
-	dec	a
-	cp	0FEh
-	adc	a,1
-	ld	(DacDelay),a
-	ld	a,3
-	ld	(DacTrim+1),a
 	ld	a,1
 	ld	(DacActive),a
-	ld	(DacPartial),a
 	ret
 
-; Once per full VBlank, compare the sequential reads with the sample clock.
-; Speed up or slow down the wait, leaving the sample pointer alone.
-; One DJNZ step is 13 clocks per byte. For fine adjustments at faster
-; rates, vary a short run of NOPs in steps of four clocks per pair.
-; The first tick after a trigger is partial.
-; Subtract unread bytes in the queue from the bank pointer. This
-; subtraction works even when the last read wrapped from FFFFh to 0.
-DacClock:
-	exx
-	ld	a,e
-	sub	l
-	exx
-	ld	e,a
-	ld	d,0
-	ld	hl,(DacPtr)
-	or	a
-	sbc	hl,de
-	ld	de,(DacStart)
-	ld	(DacStart),hl
-	ld	a,(DacPartial)
-	or	a
-	jr	z,.full
-	xor	a
-	ld	(DacPartial),a
-	; The attack ran with the sample bank continuously mapped. From
-	; here the track walk takes a share of each frame. Allow 17 fewer
-	; clocks per byte initially, then use the measured error below.
-	ld	hl,DacDelay
-	dec	(hl)
-	ld	a,5
-	ld	(DacTrim+1),a
-	ret
-.full:	sbc	hl,de
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	ex	de,hl
-	ld	hl,(DacExpect)
-	or	a
-	sbc	hl,de
-	; The last frame's error gives a quick response. A smaller
-	; accumulated correction keeps a sustained note in time. Feeding
-	; back the total alone overcorrects and makes a steady tone warble.
-	; Cap a single-frame error at 120 bytes and accumulated debt at
-	; 144. With 6 fractional bits (144 + 3*120)*64 fits a signed word.
-	ld	a,h
-	add	a,30
-	cp	60
-	jr	c,.bounded
-	bit	7,h
-	ld	hl,120*64
-	jr	z,.bounded
-	ld	hl,-120*64
-.bounded:
-	rst	PcmSlot
-	ld	b,h
-	ld	c,l
-	ld	de,(DacPhase)
-	add	hl,de
-	ld	a,h
-	add	a,36
-	cp	72
-	jr	c,.save
-	bit	7,h
-	ld	hl,144*64
-	jr	z,.save
-	ld	hl,-144*64
-.save:
-	ld	(DacPhase),hl
-	add	hl,bc
-	add	hl,bc
-	add	hl,bc
-	ld	a,(DacRate)
-	dec	a
-	cp	31
-	jr	nc,.coarse
-	ld	a,h
-	add	a,4
-	cp	8
-	jr	nc,.coarse
-	ld	de,32
-	add	hl,de
-	bit	7,h
-	jr	nz,.slower
-	or	a
-	sbc	hl,de
-	sbc	hl,de
-	ret	c
-	ld	hl,DacTrim+1
-	ld	a,(hl)
-	cp	6
-	jr	nc,.rollfast
-	inc	(hl)
-	ret
-.rollfast:
-	ld	a,(DacDelay)
-	dec	a
-	ret	z
-	ld	(DacDelay),a
-	ld	(hl),1
-	ret
-.slower:
-	ld	hl,DacTrim+1
-	ld	a,(hl)
-	or	a
-	jr	z,.rollslow
-	dec	(hl)
-	ret
-.rollslow:
-	ld	a,(DacDelay)
-	or	a
-	ret	z
-	inc	a
-	ld	(DacDelay),a
-	ld	(hl),5
-	ret
-.coarse:
-	ld	a,h
-	or	a
-	jp	m,.early
-	or	l
-	ret	z
-	ld	b,h
-	ld	hl,DacDelay
-	ld	a,(hl)
-	cp	1
-	ret	z
-	dec	(hl)
-	cp	2
-	ret	z
-	ld	a,b
-	cp	16
-	ret	c
-	dec	(hl)
-	ret
-.early:	ld	hl,DacDelay
-	ld	a,(hl)
-	or	a
-	ret	z
-	inc	(hl)
-	ret
-
-; During sequencing HL' points into a small lookahead buffer. Select
-; register 2A afresh because the FM tracks share the same address latch.
-; Entered from PcmSlot with the alternate registers selected and AF saved.
-PcmPaced:
-	ld	a,d
-	add	a,c
-	ld	d,a
-	jr	nc,PcmReturn
-PcmWrite:
-.busy:	ld	a,(YM_ST)
-	rlca
-	jr	c,.busy
-	ld	a,2Ah
-	ld	(YM_A0),a
-	ld	a,(hl)
-	ld	(YM_D0),a
-	inc	l
-PcmReturn:
-	exx
-	pop	af
-	ret
-
-; Keep the sample bank mapped between VBlanks. HL/BC address the
-; unread part of the sample. E and L' are write and read positions
-; in a 256-byte ring. LDI decrements BC and may advance D past the
-; page, so restore D before every fetch. The low bytes wrap naturally.
 fetchPcm	macro
 	ld	d,PCM_CACHE/256
 	ldi
 	endm
 
 sendPcm	macro
-	exx
-	ld	a,(hl)
-	inc	l
+	ld	a,(bc)
+	inc	c
 	ld	(YM_D0),a
-	ld	b,c
-	djnz	$
-	exx
 	endm
 
+; During sequencing HL' holds the next deadline, DE' the interval
+; in unsigned Q8.8 scanlines and C' the next byte in the ring.
+; A delta in 0..191 means due or late. Reserve the high 64 values for
+; an early poll, including the worst blanking jump (57 lines on PAL)
+; plus the lead of the pair loop (at most four). At the short count
+; during blanking (234 -> 229 on NTSC, 258 -> 202 on PAL, before
+; truncation), subtract the missing lines from the deadline as well.
+; Use one snapshot per slot. Compare consecutive counter readings
+; as signed differences to detect that jump, even at ordinary wrap.
+PcmPaced:
+	ld	a,(VCOUNT)
+PcmLast:
+	cp	224
+	jp	m,PcmWrap
+PcmNow:
+	ld	(PcmLast+1),a
+	sub	h
+	cp	PCM_EARLY
+	jp	nc,PcmReturn
+	ld	a,2Ah
+	ld	(YM_A0),a
+; From the first data write to the next: 11 + 4 + 7 + 10 + 13 + 4
+; + 7 + 10 + 24 = 90 clocks. Keep the conditional JP timings intact.
+PcmBurst:
+	sendPcm
+	add	hl,de
+	ld	a,c
+PcmEnd:	cp	0
+	jp	z,PcmEmpty
+	ld	a,(PcmLast+1)
+	sub	h
+	cp	PCM_EARLY
+PcmRepeat:
+	jp	c,PcmBurst2	; SetPace loops back to PcmBurst at ordinary rates
+	exx
+	ret
+; A fast stream can spend the entire page on just the first few FM
+; patches. Serve at most three bytes per visit, or two when the queue
+; falls below the reserve. Recheck the deadline before the third byte.
+PcmBurst2:
+	sendPcm
+	add	hl,de
+	ld	a,(PcmEnd+1)
+	sub	c
+	jp	z,PcmEmpty
+	cp	PCM_RESERVE
+	jp	c,PcmReturn
+	ld	a,(PcmLast+1)
+	sub	h
+	cp	PCM_EARLY
+	jp	c,PcmBurst3
+	exx
+	ret
+PcmBurst3:
+	sendPcm			; at least PCM_RESERVE were left
+	add	hl,de
+	jr	$+2			; 12 clocks for YM busy before returning
+	jp	PcmReturn
+PcmEmpty:
+	ld	a,PCM_OFF
+	ld	(PcmSlot),a
+	exx
+	ret
+PcmWrap:
+	ld	a,h
+PcmBack:
+	sub	0
+	ld	h,a
+	ld	a,(VCOUNT)
+	jr	PcmNow
+
+; Q8.8 scanlines per sample = (271 + 26r) * 32 / 57.
+; Every 57 increments of the rate byte adds exactly 832 units.
+; Round once here. The slow initialiser adds 832 per complete group.
+ClockSteps:
+_rate	set	0
+	rept	57
+	dw	((271+26*_rate)*32+28)/57
+_rate	set	_rate+1
+	endm
+
+InitClock:
+	ld	a,(DacRate)
+	call	SetPace
+	ld	(WaitFirst+1),a
+	ld	(WaitLast+1),a
+	ld	(TailDelay+1),a
+	exx
+	ld	bc,PCM_CACHE
+	or	a
+	jr	z,.slow
+	cp	57
+	jr	nc,.slow
+	add	a,a
+	ld	l,a
+	ld	h,0
+	ld	de,ClockSteps
+	add	hl,de
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+.start:	ld	a,(VCOUNT)
+	ld	(PcmLast+1),a
+	inc	a
+	ld	h,a
+	ld	l,128
+	exx
+	ret
+.slow:
+	ld	hl,0
+	ld	de,832
+	or	a
+	jr	nz,.test
+	ld	hl,4*832
+	ld	a,256-4*57
+.test:	cp	57
+	jr	c,.done
+	sub	57
+	add	hl,de
+	jr	.test
+.done:	add	a,a
+	ld	e,a
+	ld	d,0
+	push	hl
+	ld	hl,ClockSteps
+	add	hl,de
+	ld	e,(hl)
+	inc	hl
+	ld	d,(hl)
+	pop	hl
+	add	hl,de
+	ex	de,hl
+	jr	.start
+
+; Keep the sample bank mapped between VBlanks. HL/BC address the
+; unread part of the sample. E and C' are write and read positions
+; in a 256-byte ring. LDI decrements BC and may advance D past the
+; page, so restore D before every fetch. The low bytes wrap naturally.
 DacRun:
 	; Finish the first drum at its own rate before changing banks.
 	; HeadDelay is zero if the track walk emptied the queue already.
@@ -3452,58 +3371,104 @@ HeadDelay:
 	or	a
 	jr	nz,HeadDelay
 StartStream:
+	ld	a,(DacActive)
+	dec	a
+	jr	nz,ResumeStream
+	ld	a,(DacBank)
+	call	SelectBank
+	call	InitClock
+	ld	a,2
+	ld	(DacActive),a
+	ld	e,0
+	jr	MapStream
+ResumeStream:
 	rst	PcmSlot
 	ld	a,(DacBank)
 	call	SelectBank
 	rst	PcmSlot
+	ld	a,(PcmEnd+1)
+	ld	e,a
+MapStream:
 	ld	hl,(DacPtr)
 	ld	bc,(DacLeft)
-	ld	a,(DacDelay)
-	exx
-	ld	c,a
-	ld	a,e
-	exx
-	ld	e,a
-.busy:	ld	a,(YM_ST)
-	rlca
-	jr	c,.busy
 	ld	a,2Ah
 	ld	(YM_A0),a
-	ld	a,(TicksDone)
+	xor	a
 	ld	(DacTickCmp+1),a
+	; The interrupt may have arrived while switching banks, before
+	; we restored the fall-through. Check the counters once here.
+	ld	a,(TicksDone)
 	ld	(TailTickCmp+1),a
+	ld	(SlowTickCmp+1),a
+	ld	d,a
+	ld	a,(ST_TICKS)
+	cp	d
+	jr	z,.synced
+	ld	a,DacBreak-DacTickCmp-2
+	ld	(DacTickCmp+1),a
+.synced:
+	ld	a,(DacRate)
+	dec	a
+	cp	PAIR_RATES
+	jp	nc,SlowEntry
 	jr	DacCheck
 
-; The ordinary loop fetches three bytes for every pair sent until
-; the queue is full. Keep the full path the same length as a fetch
-; to avoid a change of pitch as the queue fills.
+; Send a pair per pass. CatchUp can extend that pair to four.
+; Normally fetch three to build a reserve.
+; When the ring is full, spend 14 clocks in place of the extra read.
+; C' - E - 1 is the free space after the first write, modulo 256.
 DacFull:
-	; 7 + 7 + 12 = 26 clocks. The other path takes 23 plus the
-	; cartridge wait. No dummy cartridge or out-of-range sample read.
 	ld	a,0
 	cp	0
-	jr	DacTrim
+	jr	DacSecond
 DacLoop:
 	fetchPcm
+	exx
 	sendPcm
-	ld	a,e
+	add	hl,de
+WaitFirst:
+	ld	b,1
+	djnz	$
+	ld	b,PCM_CACHE>>8
+	ld	a,c
 	exx
-	sub	l
-	exx
-	cp	PCM_COUNT
-	jr	nc,DacFull
+	sub	e
+	dec	a
+	cp	256-PCM_COUNT
+	jr	c,DacFull
 	fetchPcm
-DacTrim:
-	jr	.send
-	rept	6
-	nop
-	endm
-.send:	fetchPcm
+DacSecond:
+	fetchPcm
+	exx
 	sendPcm
-	ld	a,(ST_TICKS)
+	ld	a,(VCOUNT)
+	sub	h
+	; Correct once per pair. Skip the second wait when behind, or
+	; stretch it slightly when ahead. More than four lines early
+	; signals the discontinuity in V, even at the slowest pair rate.
+	jp	z,WaitLast
+	cp	PCM_EARLY
+DacLate:
+	jp	c,CatchUp	; SetPace selects Fast or CatchUp
+	cp	-4
+	jr	nc,Early
+	ld	a,h
+IdleWrap:
+	sub	6
+	ld	h,a
+	jr	WaitLast
+Early:
+	nop
+	nop
+	nop
+WaitLast:
+	ld	b,1
+	djnz	$
+	ld	b,PCM_CACHE>>8
+Fast:	add	hl,de
+	exx
 DacTickCmp:
-	cp	0
-	jr	nz,DacBreak
+	jr	DacCheck		; IRQ patches this to JR DacBreak
 DacCheck:
 	ld	a,c
 	cp	3
@@ -3512,8 +3477,6 @@ DacCheck:
 	or	a
 	jp	nz,DacLoop
 	ld	a,c
-	; Fetch the final zero, one or two bytes. No reads from the next
-	; sample, including when the last byte is at FFFFh.
 	or	a
 	jr	z,DacDrain
 	fetchPcm
@@ -3521,46 +3484,128 @@ DacCheck:
 	or	a
 	jr	z,DacDrain
 	fetchPcm
+; The last one or two fetches are complete. Finish without touching ROM.
 DacDrain:
 	ld	a,e
 	exx
-	cp	l
-	exx
+	cp	c
 	jr	z,DacDone
 	sendPcm
+	ld	a,(VCOUNT)
+	sub	h
+	jp	z,TailDelay
+	cp	PCM_EARLY
+	jp	c,TailFast
+	cp	-4
+	jr	nc,TailEarly
+	ld	a,(IdleWrap+1)
+	neg
+	add	a,h
+	ld	h,a
+	jr	TailDelay
+TailEarly:
+	nop
+	nop
+TailDelay:
+	ld	b,1
+	djnz	$
+	ld	b,PCM_CACHE>>8
+TailFast:
+	add	hl,de
+	exx
 	ld	a,(ST_TICKS)
 TailTickCmp:
 	cp	0
-	jr	nz,DacBreak
-	ld	a,(ST_TICKS)
-	ld	a,(ST_TICKS)
-	nop
-	nop
-	jr	DacDrain
+	jr	z,DacDrain
+	jr	DacBreak
 DacDone:
+	exx
+DacDoneAfter:
 	xor	a
 	ld	(DacActive),a
 	ld	a,PCM_OFF
 	ld	(PcmSlot),a
 	ret
-
-; Only count bytes actually delivered, irrespective of the fill level.
 DacBreak:
 	ld	(DacPtr),hl
 	ld	(DacLeft),bc
 	ld	a,e
+	ld	(PcmEnd+1),a
 	exx
-	ld	e,a
-	ld	a,(DacPace)
-	ld	c,a
+	cp	c
 	exx
-PcmResume:
+	jr	nz,.read
+	; CatchUp can use the last queued byte with more left to fetch.
+	; Silence the slots in that case but resume the stream next time.
+	ld	a,b
+	or	c
+	jr	z,DacDoneAfter
+	ld	a,PCM_OFF
+	ld	(PcmSlot),a
+	ret
+.read:	ld	a,224
+	ld	(PcmLast+1),a
 	ld	hl,PcmPaced
 	ld	(PcmDispatch+1),hl
 	ld	a,PCM_ON
 	ld	(PcmSlot),a
 	rst	PcmSlot
 	ret
+
+; Beyond PAIR_RATES a variable wait makes corrections expensive.
+; Poll for each deadline instead, yielding immediately at a V-blank.
+; DJNZ bounds each wait even if the counter is latched by the host.
+SlowEntry:
+	ld	a,(PcmLast+1)
+	ld	(SlowLast+1),a
+SlowFill:
+	ld	a,e
+	exx
+	sub	c
+	exx
+	cp	PCM_COUNT
+	jr	nc,SlowCheck
+	ld	a,c
+	or	b
+	jr	z,SlowCheck
+	fetchPcm
+	jp	po,SlowCheck
+	fetchPcm
+SlowCheck:
+	ld	a,e
+	exx
+	cp	c
+	jp	z,DacDone
+	ld	b,60
+SlowPoll:
+	ld	a,(ST_TICKS)
+SlowTickCmp:
+	cp	0
+	jr	nz,SlowBreak
+	ld	a,(VCOUNT)
+SlowLast:
+	cp	224
+	jp	p,SlowTest
+	ld	a,h
+SlowWrap:
+	sub	6
+	ld	h,a
+	ld	a,(VCOUNT)
+SlowTest:
+	ld	(SlowLast+1),a
+	sub	h
+	jp	p,SlowWrite
+	djnz	SlowPoll
+SlowWrite:
+	ld	b,PCM_CACHE>>8
+	sendPcm
+	add	hl,de
+	exx
+	jr	SlowFill
+SlowBreak:
+	ld	b,PCM_CACHE>>8
+	exx
+	jr	DacBreak
 
 ; ===========================================================================
 ; Chip access
@@ -3688,11 +3733,14 @@ PSGPeriodTable:
 	dw	06Bh,065h,05Fh,05Ah,055h,050h,04Bh,047h,043h,040h,03Ch,039h
 	dw	036h,033h,030h,02Dh,02Bh,028h,026h,024h,022h,020h,01Fh,01Dh
 	dw	01Bh,01Ah,018h,017h,016h,015h,013h,012h,011h,010h,000h,000h
-
-
-	if $ < 1800h
-	org	1800h
+	if (PSGPeriodTable>>8) <> (($-1)>>8)
+	error "PSGPeriodTable crosses a page"
 	endif
+
+	if $ > 1900h
+	error "pitch tables exceed their page"
+	endif
+	org	1900h
 ; Packed block/fnum table for 8 octaves (96 semitones, C..B, music.md 5.2).
 FMNoteTable:
 _blk	set	0
@@ -3703,21 +3751,58 @@ _blk	set	0
 _blk	set	_blk+1
 	endm
 
-
-
-CodeEnd:
 	if (FMNoteTable>>8) <> (($-1)>>8)
 	error "FMNoteTable must fit in one page"
 	endif
-BytesPerFrame	equ	PCM_CACHE-512
-	if CodeEnd > BytesPerFrame
+
+; Keep the two less common streaming paths in the space after the
+; pitch table. They share the pair loop's fetch and interrupt checks.
+;
+; Entered with shadow registers selected just after the second write.
+; At three or more lines late we have time for two more bytes. There
+; is always a third byte in the ring: the ordinary path fetched three
+; and the full path started with a reserve. After that write at most
+; 252 remain. Two fetches and one send bring us back to at most 253.
+CatchUp:
+	cp	3
+	jp	c,Fast
+	add	hl,de
+	sendPcm
+	add	hl,de
+	exx
+	ld	a,c
+	cp	2			; low byte alone proves two safe reads
+	jp	c,DacTickCmp		; otherwise recheck the full BC at the top
+	fetchPcm
+	fetchPcm
+	exx
+	sendPcm
+	jp	Fast
+
+; Called once per new sample. Pair a cap during sequencing with the
+; extra reads/writes during streaming. Restore A for the delay loops.
+SetPace:
+	ld	hl,PcmBurst
+	ld	bc,Fast
+	dec	a
+	cp	BURST_RATES
+	jr	nc,.set
+	ld	hl,PcmBurst2
+	ld	bc,CatchUp
+.set:	inc	a
+	ld	(PcmRepeat+1),hl
+	ld	(DacLate+1),bc
+	ret
+CodeEnd:
+QuarterFrameBytes equ	PCM_CACHE-256
+	if CodeEnd > QuarterFrameBytes
 	error "code overlaps sample rate table"
 	endif
 
 ; This code is only reachable from Init, before BuildRates overwrites
 ; its bytes. A later Play uses the normal voice loader. A hardware
 ; reset always gets a fresh copy of the Z80 image from the host.
-	org	BytesPerFrame
+	org	QuarterFrameBytes
 ; Boot: the host installs the mailbox before reset and starts the song some
 ; frames later. Each FM track whose stream opens with EF gets that voice now,
 ; so the song's first frame does not have to upload them all at once.
@@ -3844,47 +3929,39 @@ InitChips:
 	endif
 
 ; BuildRates runs once, after Preload. It lives in the PCM queue
-; because it fills both pages of the rate table, including Preload.
+; and replaces Preload with the PAL retrigger table.
 	org	PCM_CACHE
-; There are eight quiet frames before play. Build only the current
-; region's rate table here, freeing space for the player.
-; Each entry is floor(frame clocks * 128 / (271 + 26 * rate)), in
-; 1/64 byte units. Rate 00 means 256, so generate it last.
-; HL is the remainder. BC shifts out the low dividend bits and shifts
+; Store the number of whole bytes in a quarter frame for each rate.
+; Divide half a frame by (271 + 26 * rate), with 00h = 256 last.
+; HL is the remainder. B shifts out the low dividend bits and shifts
 ; in the quotient. A failed subtraction is undone with carry set.
 BuildRates:
-	ld	ix,BytesPerFrame
+	ld	ix,QuarterFrameBytes
 	ld	de,271+26
 	xor	a			; 256 rates
 .rate:	ex	af,af'
 	ld	a,(MB_REGION)
 	or	a
 	ld	hl,FRAME_NTSC>>9
-	ld	bc,(FRAME_NTSC*128)&0FFFFh
+	ld	b,(FRAME_NTSC/2)&0FFh
 	jr	z,.divide
 	ld	hl,FRAME_PAL>>9
-	ld	bc,(FRAME_PAL*128)&0FFFFh
+	ld	b,(FRAME_PAL/2)&0FFh
 .divide:
 	ld	a,8
-.bit:	rept	2
-	rl	c
-	rl	b
+.bit:	rl	b
 	adc	hl,hl
 	sbc	hl,de
 	jr	nc,$+3
 	add	hl,de
 	ccf
-	endm
 	dec	a
 	jr	nz,.bit
-	rl	c
 	rl	b
-	ld	(ix+0),c
-	ld	(ix+1),b
+	ld	(ix+0),b
 	ld	hl,26
 	add	hl,de
 	ex	de,hl
-	inc	ix
 	inc	ix
 	ex	af,af'
 	dec	a

@@ -14,7 +14,7 @@ from standalone.spec.oracle import SongBundle, SpecOracle, build_synthetic_stimu
 from standalone.music import prepare
 from standalone.tests.conformance import Chips, PSG, check_pcm, period, reference
 from standalone.tests.patch_changes import chord_project
-from standalone.tests.pcm import timing
+from standalone.tests.pcm import timing, window_error
 from standalone.tests.stress import Case, cases, main as stress_main, measure
 
 
@@ -25,6 +25,17 @@ class TraceTests(unittest.TestCase):
         self.assertAlmostEqual(jitter, (0.25 / 3) ** 0.5)
         with self.assertRaisesRegex(AssertionError, "increasing"):
             timing([5, 5, 8], 1)
+
+    def test_window_finds_a_wobble_when_overall_duration_is_exact(self):
+        # Opposite clock errors cancel out over the whole hit.
+        times = [round(291.5 * i) for i in range(1001)]
+        for pal in (False, True):
+            self.assertLess(window_error(times, 12, pal), .0001)
+        for i in range(1, 1000):
+            times[i] += 20 * min(i, 1000 - i)
+        self.assertEqual(timing(times, 12)[0], 1)
+        for pal in (False, True):
+            self.assertAlmostEqual(window_error(times, 12, pal), 20 / 291.5, places=4)
 
     def test_second_pal_update_and_key_off_are_counted_correctly(self):
         case = Case("chord", 5, ticks=6, chords=2)
