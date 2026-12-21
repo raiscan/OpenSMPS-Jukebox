@@ -44,12 +44,13 @@ class Case:
     vary_attack: bool = False
     fast_snare: bool = False
     dpcm: bool = False
+    voice_offset: int = 0
 
     def make(self):
         music = chord_project(self.changes, self.ticks, self.chords, self.extra,
                               self.drums, sine() if self.tone else None,
                               moving_psg=self.moving_psg, vary_attack=self.vary_attack,
-                              fast_snare=self.fast_snare)
+                              fast_snare=self.fast_snare, voice_offset=self.voice_offset)
         music["name"] = self.name
         return music
 
@@ -79,6 +80,11 @@ def cases(variants=False):
         yield Case("dpcm-combined", 5, 1, 24, moving_psg=True, vary_attack=True, fast_snare=True, dpcm=True)
         yield Case("dpcm-tone-steady", 0, 90, 2, tone=True, dpcm=True)
         yield Case("dpcm-tone-chords", 5, 6, 16, tone=True, dpcm=True)
+        # Uncached high-voice-ID equivalents (voices 120..123, near the 127 S3K limit).
+        yield Case("combined-hi-voices", 5, 1, 24, moving_psg=True, vary_attack=True,
+                   fast_snare=True, voice_offset=120)
+        yield Case("dpcm-combined-hi-voices", 5, 1, 24, moving_psg=True, vary_attack=True,
+                   fast_snare=True, dpcm=True, voice_offset=120)
 
 
 def measure(case, events, pal):
@@ -208,7 +214,8 @@ def rate_sweep(chips, rom_wait=None):
         trace = build_trace(chips, scratch, rom_wait=rom_wait)
         front, driver = assemble(False), assemble()
         project, rom_path = scratch / "probe.smps.json", scratch / "probe.bin"
-        targets = [c for c in cases(True) if c.name in ("combined", "dpcm-combined")]
+        targets = [c for c in cases(True) if c.name in (
+            "combined", "dpcm-combined", "combined-hi-voices", "dpcm-combined-hi-voices")]
         for case in targets:
             project.write_text(json.dumps(case.make()), encoding="utf-8")
             base_song = read_native(project)

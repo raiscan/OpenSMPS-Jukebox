@@ -84,6 +84,11 @@ class TraceTests(unittest.TestCase):
                     attacks = [bytes.fromhex(keys[i, 0][3])[5:9] for i in range(24)]
                     self.assertEqual({x[:3] for x in attacks}, {b"\x1f" * 3})
                     self.assertEqual(len(set(attacks)), 4 if case.vary_attack else 1)
+                    self.assertEqual(song.voice_count, 4 + case.voice_offset)
+            self.assertEqual(
+                [c.name for c in drum_variants if c.voice_offset],
+                ["combined-hi-voices", "dpcm-combined-hi-voices"],
+            )
 
     def test_strict_sweep_finishes_before_reporting_a_failed_case(self):
         rows = [dict(name="busy", region="PAL", matched=False),
