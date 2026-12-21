@@ -184,15 +184,20 @@ def differences(label, expected, actual):
     return len(missing)
 
 
-def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_skips=False):
+def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_skips=False, decoded=None):
     """Check hit positions and bytes independently of pauses to sequence notes."""
     samples = {}
+    formats_at = defaultdict(set)
     for raw, (bank, offset) in locations.items():
         is_dpcm = offset < PAGE
         start = bank * PAGE + (offset if is_dpcm else offset - PAGE)
-        decoded = dpcm_decode(encode_dpcm(raw)) if is_dpcm else raw
-        samples[start] = (decoded, is_dpcm)
-    expected, observed = [], []
+        if is_dpcm:
+            expected_pcm = decoded[raw] if decoded is not None and raw in decoded else dpcm_decode(encode_dpcm(raw))
+        else:
+            expected_pcm = raw
+        samples[start, is_dpcm] = expected_pcm
+        formats_at[start].add(is_dpcm)
+    expected, expected_dpcm, observed = [], [], []
     rates = {}
     for hit in drums:
         f = hit["frame"]
@@ -202,9 +207,11 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
             continue
         sample = song.samples[hit["note"]]
         bank, offset = locations[sample.pcm]
-        start = bank * PAGE + (offset if offset < PAGE else offset - PAGE)
+        is_dpcm = offset < PAGE
+        start = bank * PAGE + (offset if is_dpcm else offset - PAGE)
         expected.append((f, start))
-        rates[f, start] = sample.rate or 256
+        expected_dpcm.append(is_dpcm)
+        rates[f, start, is_dpcm] = sample.rate or 256
 
     # Count holes inside every hit, including those cut short by the
     # next strike. An unplayed tail isn't a hole. Time only complete hits.
@@ -218,9 +225,17 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
     for i, addr in enumerate(chips.addresses):
         # For DPCM, nibble 0 and nibble 1 of ROM byte 0 both have addr == start.
         continuing_byte0 = (start == addr and is_dpcm and last == 0)
-        if addr in samples and not continuing_byte0:
+        if addr in formats_at and not continuing_byte0:
             start = addr
-            expected_bytes, is_dpcm = samples[start]
+            idx = len(observed)
+            if idx < len(expected) and expected[idx][1] == addr:
+                is_dpcm = expected_dpcm[idx]
+            elif len(formats_at[addr]) == 1:
+                is_dpcm = next(iter(formats_at[addr]))
+            else:
+                # Out-of-sync deduplicated address: match byte 0 against PCM vs DPCM.
+                is_dpcm = chips.dac[i] == samples[addr, True][0]
+            expected_bytes = samples[start, is_dpcm]
             first = i
             last = -1
             event = chips.times[i] // period(pal), addr
@@ -249,9 +264,10 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
         if pos:
             longest[-1] = max(longest[-1], chips.times[i] - chips.times[i-1])
         last = pos
-        if pos and pos + 1 == len(expected_bytes) and event in rates:
+        rate_key = (*event, is_dpcm)
+        if pos and pos + 1 == len(expected_bytes) and rate_key in rates:
             elapsed = chips.times[i] - chips.times[first]
-            nominal = pos * (297 + 26 * (rates[event] - 1)) / 2
+            nominal = pos * (297 + 26 * (rates[rate_key] - 1)) / 2
             durations.append(elapsed / nominal)
     if report and (expected or observed):
         print(f"  DAC starts: {len(observed)} observed, {len(expected)} requested")

@@ -9,13 +9,14 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from standalone.image import cartridge
 from standalone.package import Sample, Song, read_native
 from standalone.spec.oracle import SongBundle, SpecOracle, build_synthetic_stimuli
 from standalone.music import prepare
 from standalone.tests.conformance import Chips, PSG, check_pcm, period, reference
 from standalone.tests.patch_changes import chord_project
 from standalone.tests.pcm import timing, window_error
-from standalone.tests.stress import Case, cases, main as stress_main, measure
+from standalone.tests.stress import Case, cases, main as stress_main, measure, verify_rom_dpcm
 
 
 class TraceTests(unittest.TestCase):
@@ -93,6 +94,37 @@ class TraceTests(unittest.TestCase):
                 stress_main()
             run.assert_called_once_with(Path("chips"), False, 0)
         self.assertEqual([json.loads(line) for line in report.getvalue().splitlines()], rows)
+
+    def test_rate_sweep_cli_requires_match_and_reports_failures(self):
+        rows = [dict(name="dpcm-combined", region="PAL", swept="kick", matched=False),
+                dict(name="dpcm-combined", region="PAL", swept="snare", matched=True)]
+        argv = ["stress", "--rate-sweep", "chips", "--require-match", "--rom-wait", "5"]
+        with patch("sys.argv", argv), patch("standalone.tests.stress.rate_sweep", return_value=rows) as run:
+            with redirect_stdout(StringIO()) as report, self.assertRaisesRegex(SystemExit, "dpcm-combined .*PAL, kick"):
+                stress_main()
+            run.assert_called_once_with(Path("chips"), 5)
+        self.assertEqual([json.loads(line) for line in report.getvalue().splitlines()], rows)
+
+    def test_verify_rom_dpcm_checks_directory_flags(self):
+        front = bytes(256) + b"SEGA" + bytes(252)
+        driver = bytes.fromhex("F3 76")
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            pcm_case = next(c for c in cases(True) if c.name == "combined")
+            dpcm_case = next(c for c in cases(True) if c.name == "dpcm-combined")
+            proj = root / "song.smps.json"
+            proj.write_text(json.dumps(dpcm_case.make()), encoding="utf-8")
+            song = read_native(proj)
+            pcm_rom = root / "pcm.bin"
+            dpcm_rom = root / "dpcm.bin"
+            pcm_rom.write_bytes(cartridge(front, driver, [song], autoplay=0, dpcm="off"))
+            dpcm_rom.write_bytes(cartridge(front, driver, [song], autoplay=0, dpcm="all"))
+            verify_rom_dpcm(pcm_rom, pcm_case)
+            verify_rom_dpcm(dpcm_rom, dpcm_case)
+            with self.assertRaisesRegex(AssertionError, "expected DPCM"):
+                verify_rom_dpcm(pcm_rom, dpcm_case)
+            with self.assertRaisesRegex(AssertionError, "expected PCM"):
+                verify_rom_dpcm(dpcm_rom, pcm_case)
 
     def test_late_hit_is_timed_from_the_requested_frame(self):
         chips = Chips()

@@ -17,7 +17,7 @@ from standalone.driver.tools.smpsbuild import Song as Bank, header
 from standalone.image import PAGE, cartridge, encode_samples, music_page, sample_banks
 from standalone.music import prepare
 from standalone.package import Sample, Song
-from standalone.tests.conformance import build_trace, check_pcm, period, simulate
+from standalone.tests.conformance import Chips, build_trace, check_pcm, period, simulate
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -188,6 +188,37 @@ class BuilderDpcmModeTests(unittest.TestCase):
         off2 = bank2 * PAGE + (addr2 - PAGE)
         self.assertEqual(rom[off2:off2 + 3], lossy_pcm)
 
+    def test_check_pcm_handles_deduplicated_pcm_and_dpcm_at_same_address(self):
+        # 81h encodes losslessly to DPCM 56h; 82h is raw PCM 56h.
+        # sample_banks deduplicates their identical stored byte at the same ROM address.
+        dpcm_raw = bytes.fromhex("90 B0")
+        pcm_raw = bytes.fromhex("56")
+        song = dac_song({0x81: Sample(dpcm_raw, 12), 0x82: Sample(pcm_raw, 12)})
+        locs, pages = sample_banks([song], dpcm="exact")
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(bytes(pages[0]), b"\x56")
+        self.assertEqual(locs[dpcm_raw][0], locs[pcm_raw][0])
+        self.assertLess(locs[dpcm_raw][1], PAGE)
+        self.assertGreaterEqual(locs[pcm_raw][1], PAGE)
+        start = locs[dpcm_raw][0] * PAGE + locs[dpcm_raw][1]
+        self.assertEqual(start, locs[pcm_raw][0] * PAGE + (locs[pcm_raw][1] - PAGE))
+
+        events = [{"frame": 0, "note": 0x81}, {"frame": 2, "note": 0x82}]
+        chips = Chips()
+        chips.write(0, 0x2B, 0x80)
+        chips.write(0, 0x2A, 0x90, 1000, start)
+        chips.write(0, 0x2A, 0xB0, 1291, start)
+        chips.write(2, 0x2A, 0x56, 2 * period(False) + 1000, start)
+        self.assertEqual(check_pcm(song, locs, chips, events, False, 5, report=False), 0)
+
+        # Playing PCM bytes when DPCM was expected must still fail.
+        wrong = Chips()
+        wrong.write(0, 0x2B, 0x80)
+        wrong.write(0, 0x2A, 0x56, 1000, start)
+        wrong.write(2, 0x2A, 0x56, 2 * period(False) + 1000, start)
+        with self.assertRaisesRegex(AssertionError, "Incorrect PCM byte"):
+            check_pcm(song, locs, wrong, events, False, 5, report=False)
+
 
 def _chips_dir():
     raw = os.environ.get("CHIPS")
@@ -324,6 +355,26 @@ class DpcmZ80TraceTests(unittest.TestCase):
             chips, _, _ = simulate(self.trace, rom, idx, 8, False)
             self.assertEqual(bytes(chips.dac), expected)
             self.assertEqual(list(chips.addresses), [start + (i >> 1) for i in range(len(expected))])
+
+    def test_z80_deduplicated_pcm_and_dpcm_share_rom_bytes(self):
+        # 81h is DPCM (90 B0 -> 56h) and 82h is raw PCM (56h), sharing one ROM byte.
+        dpcm_raw = bytes.fromhex("90 B0")
+        pcm_raw = bytes.fromhex("56")
+        bank = Bank()
+        header(bank, None, [("drum", 0, 0)], [], 1, 0)
+        bank.label("drum")
+        bank.db(0x81, 3, 0x82, 3, 0x81, 3, 0x80, 10, 0xF2)
+        song = Song("dedup-mixed", bank.resolve(),
+                    samples={0x81: Sample(dpcm_raw, 12), 0x82: Sample(pcm_raw, 12)})
+        events = [{"frame": 0, "note": 0x81}, {"frame": 3, "note": 0x82}, {"frame": 6, "note": 0x81}]
+        for pal in (False, True):
+            with self.subTest(pal=pal):
+                chips, locs = self._run_song(song, 15, pal, dpcm="exact")
+                self.assertEqual(locs[dpcm_raw][0], locs[pcm_raw][0])
+                self.assertLess(locs[dpcm_raw][1], PAGE)
+                self.assertGreaterEqual(locs[pcm_raw][1], PAGE)
+                self.assertEqual(check_pcm(song, locs, chips, events, pal, 12, report=False), 0)
+                self.assertEqual(bytes(chips.dac), bytes.fromhex("90 B0 56 90 B0"))
 
 
 if __name__ == "__main__":
