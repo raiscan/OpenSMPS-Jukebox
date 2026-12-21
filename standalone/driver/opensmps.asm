@@ -31,14 +31,17 @@
 ; ---------------------------------------------------------------------------
 ; Tunables
 ; ---------------------------------------------------------------------------
-IRQ_PAD		equ	12	; djnz passes that hold the V-blank handler past the INT pulse
+IRQ_PAD		equ	10	; djnz passes that hold the V-blank handler past the INT pulse
 FADE_RATE	equ	3	; music updates per fade step
 FADE_STEPS	equ	72	; fade steps before silence (72*3 = 216 updates)
 FADE_DAC_CUT	equ	24	; fade step at which DAC playback stops
 MAX_DEPTH	equ	4	; F8 call nesting depth per track
 PARSE_GUARD	equ	250	; coordination flags per stream unit before a track is stopped
+DPCM_HI		equ	1900h	; page-aligned DPCM high-nibble step table (built at boot)
+DPCM_LO		equ	1A00h	; page-aligned DPCM low-nibble step table (DPCM_HI + 100h)
 PCM_CACHE	equ	1B00h	; page aligned, separate from track state
 PCM_COUNT	equ	253	; leave two final fetches and one empty sentinel
+DPCM_GAP	equ	4	; keep ring <= 253 (matching PCM_COUNT) for busy chords
 ; The fastest streams need a limit on what one track can spend
 ; before the other tracks get their turn and we can refill the ring.
 BURST_RATES	equ	9	; rate codes 01h..09h
@@ -102,20 +105,24 @@ TR_CHAN		equ	2	; FM key code 0,1,2,4,5,6 / PSG 80h,A0h,C0h / DAC 06h
 TR_CHOFF	equ	3	; FM channel offset inside its port (0..2)
 TR_PORT		equ	4	; YM address port low byte (00 / 02)
 TR_PTR		equ	5	; word: stream pointer
-; Byte 7 spare. The divider is set globally by the header or FF 04.
-TR_DUR		equ	8	; ticks left (0 = 256)
-TR_SAVEDUR	equ	9	; last scaled duration (0 = 256)
-TR_NOTE		equ	10	; last note byte (80h = rest)
-TR_KEY		equ	11	; key offset (signed)
-TR_VOL		equ	12	; volume offset (attenuation)
-TR_PAN		equ	13	; FM B4h value (pan, AMS, FMS)
-TR_DETUNE	equ	14	; signed detune
-TR_FILL		equ	15	; note fill reload
-TR_FILLCNT	equ	16	; note fill counter
-TR_BASE		equ	17	; word: FM packed block/fnum or PSG period of the note
-TR_ENVID	equ	19	; PSG volume envelope (0 = none)
-TR_ENVPOS	equ	20
-TR_ENVVAL	equ	21
+TR_DUR		equ	7	; ticks left (0 = 256)
+TR_SAVEDUR	equ	8	; last scaled duration (0 = 256)
+TR_NOTE		equ	9	; last note byte (80h = rest)
+TR_KEY		equ	10	; key offset (signed)
+TR_VOL		equ	11	; volume offset (attenuation)
+TR_PAN		equ	12	; FM B4h value (pan, AMS, FMS)
+TR_DETUNE	equ	13	; signed detune
+TR_FILL		equ	14	; note fill reload
+TR_FILLCNT	equ	15	; note fill counter
+TR_BASE		equ	16	; word: FM packed block/fnum or PSG period of the note
+; FM volume envelope (FF 06) and PSG volume envelope (F5/EF) are mutually exclusive.
+TR_ENVID	equ	18	; PSG volume envelope (0 = none)
+TR_ENVPOS	equ	19
+TR_ENVVAL	equ	20
+TR_FVENV	equ	18	; FM volume envelope (FF 06), 0 = off
+TR_FVPOS	equ	19
+TR_FVVAL	equ	20
+TR_FVMASK	equ	21
 TR_MODCTL	equ	22	; 0 none, 80h custom F0 modulation, 1..7Fh modulation envelope
 TR_MDELAY	equ	23	; pending F0 parameters
 TR_MRATE	equ	24
@@ -129,25 +136,22 @@ TR_MACC		equ	31	; word
 TR_MENVPOS	equ	33	; modulation envelope state
 TR_MENVMULT	equ	34
 TR_MENVCACHE	equ	35	; word
-TR_TL		equ	37	; 4 raw TL bytes of the current voice, stored slot order
-TR_ALGO		equ	41	; feedback/algorithm byte of the current voice
-TR_NOISE	equ	42	; PSG noise byte written by F3
-TR_FVENV	equ	43	; FM volume envelope (FF 06), 0 = off
-TR_FVMASK	equ	44
-TR_FVPOS	equ	45
-TR_FVVAL	equ	46
-TR_SP		equ	47	; F8 call depth
-TR_LOOP		equ	48	; 8 loop counters (F7 index & 7)
-TR_STACK	equ	56	; MAX_DEPTH return addresses
-TR_VOICEID	equ	64	; voice in the channel's registers (FFh = unknown)
-TR_LASTFREQ	equ	65	; word: frequency/period last written
-TR_LASTVOL	equ	67	; PSG: volume byte last written
-TR_FADE		equ	68	; last fade level included in the FM TLs
-TR_REPEAT	equ	69	; PSG: length of the preceding repeatable attack
-TR_AR		equ	69	; FM: word pointing at the last four attack rates
-TR_SIZE		equ	72
+; FM voice registers/shadows and PSG noise/cache are mutually exclusive.
+TR_TL		equ	37	; FM: 4 raw TL bytes of the current voice, stored slot order
+TR_LASTVOL	equ	37	; PSG: volume byte last written
+TR_REPEAT	equ	38	; PSG: length of the preceding repeatable attack
+TR_ALGO		equ	41	; FM: feedback/algorithm byte of the current voice
+TR_NOISE	equ	41	; PSG: noise byte written by F3
+TR_VOICEID	equ	42	; FM: voice in the channel's registers (FFh = unknown)
+TR_FADE		equ	43	; FM: last fade level included in the FM TLs
+TR_AR		equ	44	; FM: word pointing at the last four attack rates
+TR_LASTFREQ	equ	46	; word: frequency/period last written
+TR_SP		equ	48	; F8 call depth
+TR_LOOP		equ	49	; 8 loop counters (F7 index & 7)
+TR_STACK	equ	57	; MAX_DEPTH return addresses
+TR_SIZE		equ	65
 
-	if TR_STACK+2*MAX_DEPTH > TR_VOICEID
+	if TR_STACK+2*MAX_DEPTH > TR_SIZE
 	error "track record overflow"
 	endif
 
@@ -172,7 +176,7 @@ SLOT_PSG	equ	6
 ; ---------------------------------------------------------------------------
 ; RAM (zero in the image; cleared again only before a second song)
 ; ---------------------------------------------------------------------------
-RAM_START	equ	1C00h
+RAM_START	equ	1D08h
 _ram		set	RAM_START
 rvar		macro	name,size
 name		equ	_ram
@@ -190,6 +194,9 @@ _ram		set	_ram+size
 	rvar	DacRate,1
 	rvar	DacBank,1
 	rvar	DacActive,1	; 0 off, 1 pending, 2 streaming
+	rvar	DacDpcm,1	; 0 = 8-bit PCM, 80h = 4-bit DPCM
+	rvar	DacAcc,1	; running DPCM accumulator (resets to 80h on trigger)
+	rvar	DacEnd,2	; end address (DacPtr + DacLeft) for DPCM streaming
 	rvar	MusicBank,1
 	rvar	CurBank,1	; bank register shadow
 	rvar	BankValid,1	; must follow CurBank
@@ -208,16 +215,26 @@ _ram		set	_ram+size
 	rvar	HdrFM,1
 	rvar	HdrPSG,1
 	rvar	HdrDiv,1
-	; Leave at least 256 bytes for the stack. VoiceIndex is read with
-	; one 8-bit index, so all its words must be on the same page.
-VOICE_INDEX_SIZE equ	30
+	; Leave >= 60 bytes for the stack (measured peak call+IRQ depth is 20 bytes).
+	; VoiceIndex is read with one 8-bit index, so all its words must be on the same page.
+VOICE_INDEX_SIZE equ	8
 	rvar	VoiceIndex,2*VOICE_INDEX_SIZE
 	if (VoiceIndex>>8) <> ((_ram-1)>>8)
 	error "voice index crosses a page"
 	endif
+QFRAME_SIZE	equ	12	; cached quarter-frame counts for fast rates (01h..0Ch)
+	rvar	QuarterFrameBytes,QFRAME_SIZE
+	if (QuarterFrameBytes>>8) <> ((_ram-1)>>8)
+	error "QuarterFrameBytes crosses a page"
+	endif
+CLOCK_CACHE_SIZE equ	12	; cached Q8.8 scanline steps for fast rates (01h..0Ch)
+	rvar	ClockCache,2*CLOCK_CACHE_SIZE
+	if (ClockCache>>8) <> ((_ram-1)>>8)
+	error "ClockCache crosses a page"
+	endif
 RAM_END		equ	_ram
 
-	if RAM_END > STACK_TOP-100h
+	if RAM_END > STACK_TOP-3Ch
 	error "RAM variables reach into the stack area"
 	endif
 
@@ -232,7 +249,7 @@ Reset:
 	jp	Init
 
 	org	10h
-	db	"OpenSMPS Z80 r6",0	; identification for the packager
+	db	"OpenSMPS Z80 r7",0	; identification for the packager
 
 ; RST at safe boundaries between chip writes. The inactive slot is a
 ; single RET (21 clocks including RST). Dispatch through the shadow
@@ -260,10 +277,12 @@ Irq:
 	ld	a,(ST_TICKS)
 	inc	a
 	ld	(ST_TICKS),a
-	; Redirect the short branch at the end of a PCM pair. Let the
+	; Redirect the short branch at the end of a PCM or DPCM pair. Let the
 	; foreground finish both bytes before handing back the bank.
 	ld	a,DacBreak-DacTickCmp-2
 	ld	(DacTickCmp+1),a
+	ld	a,DpcmBreak-DpcmTickCmp-2
+	ld	(DpcmTickCmp+1),a
 	push	bc
 	ld	b,IRQ_PAD
 .pad:	djnz	.pad
@@ -279,11 +298,11 @@ Init:
 	ld	a,PCM_OFF
 	ld	(PcmSlot),a
 	xor	a
-	ld	(ST_STATUS),a
-	ld	(ST_UPDATES),a
-	ld	(ST_TICKS),a
-	ld	(ST_LATE),a
-	ld	(ST_ERROR),a
+	ld	hl,ST_STATUS
+	ld	b,5
+.clrst:	ld	(hl),a
+	inc	hl
+	djnz	.clrst
 	ld	hl,Tracks+NUM_TRACKS*TR_SIZE	; globals (the tracks are zero)
 	ld	de,Tracks+NUM_TRACKS*TR_SIZE+1
 	ld	bc,RAM_END-(Tracks+NUM_TRACKS*TR_SIZE)-1
@@ -295,49 +314,111 @@ Init:
 	ei
 	jp	MainLoop
 
-; The top half of a page. Each four-byte entry restores the stream
-; pointer and jumps to its handler, which returns directly to ParseUnit.
-flag	macro	target
-	ex	de,hl
-	jp	target
-	endm
-	if $ > 80h
+; Compute D = floor(frame_clocks / (2 * (271 + 26 * rate))) for rate A (0 = 256).
+; Placed in the spare bytes between Init and FlagTable; called by BuildRates
+; at boot and by DacPrime for slow rates (> QFRAME_SIZE).
+CalcQuarterFrame:
+	ld	l,a
+	ld	h,0
+	or	a
+	jr	nz,.nz
+	inc	h			; 256
+.nz:	add	hl,hl			; 2r
+	ld	d,h
+	ld	e,l
+	add	hl,hl			; 4r
+	add	hl,hl			; 8r
+	add	hl,de			; 10r
+	add	hl,hl			; 20r
+	add	hl,de			; 22r
+	add	hl,de			; 24r
+	add	hl,de			; 26r
+	ld	de,271
+	add	hl,de
+	ex	de,hl			; DE = 271 + 26r
+CalcQuarterDiv:
+	ld	a,(MB_REGION)
+	or	a
+	ld	hl,FRAME_NTSC>>9
+	ld	b,(FRAME_NTSC/2)&0FFh
+	jr	z,.divide
+	ld	hl,FRAME_PAL>>9
+	ld	b,(FRAME_PAL/2)&0FFh
+.divide:
+	ld	a,8
+.bit:	rl	b
+	adc	hl,hl
+	sbc	hl,de
+	jr	nc,$+3
+	add	hl,de
+	ccf
+	dec	a
+	jr	nz,.bit
+	rl	b
+	ld	d,b
+	ret
+
+KeyCodes:
+	db	0,1,2,4,5,6
+
+cfTie:
+	set	F_TIE,(ix+TR_FLAGS)
+cfNone:
+	ret
+
+; The top quarter of page 0 holds the 2-byte dispatch pointers for E0..FF.
+; DoFlag doubles the opcode (E0..FF -> C0..FE) and dispatches via PUSH/RET.
+	if $ > 0C0h
 	error "initialisation overlaps dispatch table"
 	endif
-	org	80h
+	org	0C0h
 FlagTable:
-	flag	cfPan		; E0 pp
-	flag	cfDetune	; E1 dd
-	flag	cfSkip1		; E2 xx (fade comms byte; no-op)
-	flag	StopTrack	; E3
-	flag	cfSetVol	; E4 vv
-	flag	cfVol2		; E5 aa dd
-	flag	cfVolAdd	; E6 dd
-	flag	cfTie		; E7
-	flag	cfFill		; E8 ff
-	flag	cfNone		; E9 (spindash, no operands)
-	flag	cfDacHit	; EA id
-	flag	cfUnsupported	; EB
-	flag	cfPsgVol	; EC dd
-	flag	cfSetKey	; ED xx
-	flag	cfYMWrite	; EE reg val
-	flag	cfVoice		; EF id
-	flag	cfModSetup	; F0 delay rate delta steps
-	flag	cfModEnv2	; F1 psgId fmId
-	flag	StopTrack	; F2
-	flag	cfNoise		; F3 nn
-	flag	cfModEnv	; F4 id
-	flag	cfPsgEnv	; F5 id
-	flag	cfJump		; F6 ptr
-	flag	cfLoop		; F7 idx count ptr
-	flag	cfCall		; F8 ptr
-	flag	cfReturn	; F9
-	flag	cfModOff	; FA
-	flag	cfKeyAdd	; FB dd
-	flag	cfUnsupported	; FC (SFX loop)
-	flag	cfRawFreq	; FD mode
-	flag	cfUnsupported	; FE (FM3 special)
-	flag	cfMeta		; FF sub ...
+	dw	cfPan		; E0 pp
+	dw	cfDetune	; E1 dd
+	dw	cfSkip1		; E2 xx (fade comms byte; no-op)
+	dw	StopTrack	; E3
+	dw	cfSetVol	; E4 vv
+	dw	cfVol2		; E5 aa dd
+	dw	cfVolAdd	; E6 dd
+	dw	cfTie		; E7
+	dw	cfFill		; E8 ff
+	dw	cfNone		; E9 (spindash, no operands)
+	dw	cfDacHit	; EA id
+	dw	cfUnsupported	; EB
+	dw	cfPsgVol	; EC dd
+	dw	cfSetKey	; ED xx
+	dw	cfYMWrite	; EE reg val
+	dw	cfVoice		; EF id
+	dw	cfModSetup	; F0 delay rate delta steps
+	dw	cfModEnv2	; F1 psgId fmId
+	dw	StopTrack	; F2
+	dw	cfNoise		; F3 nn
+	dw	cfModEnv	; F4 id
+	dw	cfPsgEnv	; F5 id
+	dw	cfJump		; F6 ptr
+	dw	cfLoop		; F7 idx count ptr
+	dw	cfCall		; F8 ptr
+	dw	cfReturn	; F9
+	dw	cfModOff	; FA
+	dw	cfKeyAdd	; FB dd
+	dw	cfUnsupported	; FC (SFX loop)
+	dw	cfRawFreq	; FD mode
+	dw	cfUnsupported	; FE (FM3 special)
+	dw	cfMeta		; FF sub ...
+
+; PSG periods C2..B8 (interface values, music.md 5.3). Placed at 0100h so
+; it fits cleanly inside one page with zero alignment padding.
+PSGPeriodTable:
+	dw	3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3F7h,3BEh,388h
+	dw	356h,326h,2F9h,2CEh,2A5h,280h,25Ch,23Ah,21Ah,1FBh,1DFh,1C4h
+	dw	1ABh,193h,17Dh,167h,153h,140h,12Eh,11Dh,10Dh,0FEh,0EFh,0E2h
+	dw	0D6h,0C9h,0BEh,0B4h,0A9h,0A0h,097h,08Fh,087h,07Fh,078h,071h
+	dw	06Bh,065h,05Fh,05Ah,055h,050h,04Bh,047h,043h,040h,03Ch,039h
+	dw	036h,033h,030h,02Dh,02Bh,028h,026h,024h,022h,020h,01Fh,01Dh
+	dw	01Bh,01Ah,018h,017h,016h,015h,013h,012h,011h,010h,000h,000h
+	if (PSGPeriodTable>>8) <> (($-1)>>8)
+	error "PSGPeriodTable crosses a page"
+	endif
 
 ; Commands are taken as soon as they appear; music runs once per V-blank.
 MainLoop:
@@ -403,10 +484,6 @@ TakeCommand:
 ; ---------------------------------------------------------------------------
 CmdStop:
 	call	SilenceAll
-	xor	a
-	ld	(Playing),a
-	ld	(Fading),a
-	ld	(FadeLevel),a
 	ld	a,STAT_STOPPED
 	ld	(ST_STATUS),a
 	ret
@@ -456,13 +533,6 @@ CmdPlay:
 	ldir
 .fresh:	ld	a,1
 	ld	(SongLoaded),a
-	xor	a
-	ld	(Playing),a
-	ld	(Fading),a
-	ld	(FadeLevel),a
-	ld	(DacActive),a
-	ld	a,PCM_OFF
-	ld	(PcmSlot),a
 	ld	a,(MB_REGION)
 	ld	(Region),a
 	or	a
@@ -471,15 +541,14 @@ CmdPlay:
 	ld	a,57
 .ntsc:	ld	(PcmBack+1),a
 	ld	(IdleWrap+1),a
+	ld	(DpcmIdleWrap+1),a
 	ld	(SlowWrap+1),a
 	ld	a,5
 	ld	(PalCount),a
-	ld	hl,(MB_PSGENV)
-	ld	(PsgEnvDir),hl
-	ld	hl,(MB_MODENV)
-	ld	(ModEnvDir),hl
-	ld	hl,(MB_DAC)
-	ld	(DacDir),hl
+	ld	hl,MB_PSGENV
+	ld	de,PsgEnvDir
+	ld	bc,6
+	ldir
 	ld	a,(MB_BANK)
 	ld	(MusicBank),a
 	call	SelectBank
@@ -518,17 +587,14 @@ CmdPlay:
 	; DAC and FM entries: slot 0 is the DAC, 1..5 are FM1..FM5
 	ld	ix,Tracks
 	ld	a,(HdrFM)
-	ld	b,a
-	ld	c,0
-.fm:	ld	a,b
 	or	a
 	jr	z,.fmdone
-	ld	a,c
+	ld	b,a
+	ld	c,0
+.fm:	ld	a,c
 	cp	6
 	jr	nc,.fmskip
-	push	bc
 	call	InitFMEntry
-	pop	bc
 	ld	de,TR_SIZE
 	add	ix,de
 	jr	.fmnext
@@ -539,8 +605,7 @@ CmdPlay:
 	call	SetError
 .fmnext:
 	inc	c
-	dec	b
-	jr	.fm
+	djnz	.fm
 .fmdone:
 	ld	ix,Tracks+SLOT_PSG*TR_SIZE
 	ld	a,(HdrPSG)
@@ -553,30 +618,21 @@ CmdPlay:
 	jr	z,.psgdone
 	ld	b,a
 	ld	c,0
-.psg:	push	bc
-	call	InitPSGEntry
-	pop	bc
+.psg:	call	InitPSGEntry
 	ld	de,TR_SIZE
 	add	ix,de
 	inc	c
 	djnz	.psg
 .psgdone:
-	ld	a,1
+	ld	a,STAT_PLAYING		; 1
 	ld	(Playing),a
 	ld	(FirstFrame),a
-	ld	a,STAT_PLAYING
 	ld	(ST_STATUS),a
 	ret
 
 ; IX = slot, HL = header entry, C = entry index (0 = DAC). HL advances by 4.
 InitFMEntry:
 	call	InitTrackCommon
-	ld	a,(hl)
-	inc	hl
-	ld	(ix+TR_KEY),a
-	ld	a,(hl)
-	inc	hl
-	ld	(ix+TR_VOL),a
 	ld	(ix+TR_PORT),2
 	ld	a,c
 	or	a
@@ -604,12 +660,6 @@ InitPSGEntry:
 	call	InitTrackCommon
 	ld	a,(hl)
 	inc	hl
-	ld	(ix+TR_KEY),a
-	ld	a,(hl)
-	inc	hl
-	ld	(ix+TR_VOL),a
-	ld	a,(hl)
-	inc	hl
 	ld	(ix+TR_MODCTL),a
 	ld	a,(hl)
 	inc	hl
@@ -623,12 +673,18 @@ InitPSGEntry:
 	ld	(ix+TR_CHAN),a
 	ret
 
-; Reads the stream pointer of a header entry and sets the per-track defaults.
+; Reads stream pointer, key and volume of a header entry and sets track defaults.
 InitTrackCommon:
 	ld	e,(hl)
 	inc	hl
 	ld	d,(hl)
 	inc	hl
+	ld	a,(hl)
+	inc	hl
+	ld	(ix+TR_KEY),a
+	ld	a,(hl)
+	inc	hl
+	ld	(ix+TR_VOL),a
 	ld	a,(HdrDiv)
 	ld	(ix+TR_SAVEDUR),a	; scaled duration of 1
 	ld	(ix+TR_DUR),1
@@ -808,9 +864,10 @@ FMExpire:
 	ld	h,(hl)
 	ld	(ix+TR_BASE+1),h
 	ld	l,a
-.pitch:	res	F_REST,(ix+TR_FLAGS)
-	bit	F_TIE,(ix+TR_FLAGS)
-	jp	nz,.tie
+.pitch:	ld	a,(ix+TR_FLAGS)
+	and	(1<<F_REST)|(1<<F_TIE)
+	jr	nz,.pflags
+.pnotie:
 	; Non-tied FM attack: reset fill and F0 aliases.
 	ld	a,(ix+TR_FILL)
 	ld	(ix+TR_FILLCNT),a
@@ -855,11 +912,7 @@ FMExpire:
 	jp	m,.f0
 	; Modulation envelope (1..7Fh): clear envelope state and step once.
 	ld	c,a
-	xor	a
-	ld	(ix+TR_MENVPOS),a
-	ld	(ix+TR_MENVMULT),a
-	ld	(ix+TR_MENVCACHE),a
-	ld	(ix+TR_MENVCACHE+1),a
+	call	ClearModEnv
 	ld	a,c
 	call	ModEnvStep
 	jp	c,FMKeyOff		; a held modulation envelope: no new attack
@@ -874,6 +927,10 @@ FMExpire:
 .bare:	ld	l,(ix+TR_BASE)
 	ld	h,(ix+TR_BASE+1)
 	jp	.pitch
+.pflags:
+	res	F_REST,(ix+TR_FLAGS)
+	bit	F_TIE,a
+	jp	z,.pnotie
 .tie:	ld	a,(ix+TR_MODCTL)
 	or	a
 	jp	z,FMWriteFreq
@@ -1122,11 +1179,6 @@ UploadVoice:
 	ex	af,af'
 	add	a,10h			; unchanged -> 60h + ch
 	jr	.grp
-.fourth:
-	ex	af,af'
-	add	a,12
-	call	FMOp4
-	jr	.saved
 .third:	ex	af,af'
 	add	a,4
 	call	FMOp3
@@ -1137,6 +1189,21 @@ UploadVoice:
 	call	FMOp2
 	jr	.saved
 .rates:	call	FMWrite4Ops
+	jr	.saved
+.fourth:
+	; Inline the single 4th-operator write (common when only OP4 differs).
+	; Preserves >= 81 clocks to 60h select and >= 116 clocks to 60h data.
+	ex	af,af'
+	add	a,12
+	ld	(de),a
+	inc	e
+	add	a,4			; 60h + ch for the next group
+	ex	af,af'
+	ld	a,(hl)
+	inc	hl
+	ld	(de),a
+	dec	e
+	ex	af,af'
 .saved:	pop	bc
 	ld	(ix+TR_AR),c
 	ld	(ix+TR_AR+1),b
@@ -1223,56 +1290,9 @@ FMWriteOp:	ld	(de),a
 	pop	af
 	ret
 
-; Most level changes have no fade or FF 06 envelope. In that case
-; keep the port, volume and channel in registers for all four writes.
-; H = attenuation, L = 40h + channel, DE = address port, BC = status.
-fastTL	macro	slot,offset
-	ld	a,(ix+TR_TL+slot)
-	or	a
-	jp	p,fixed
-	add	a,h
-	and	7Fh
-fixed:	ex	af,af'
-busy:	ld	a,(bc)
-	rlca
-	jr	c,busy
-	ld	a,l
-	or	offset
-	ld	(de),a
-	inc	e
-	nop
-	ex	af,af'
-	ld	(de),a
-	dec	e
-	endm
-
 ; Rewrites the four TL registers. TL bit 7 marks an operator that takes the
 ; track volume (and the FM volume envelope). During a fade the algorithm's
 ; output operators are attenuated further. Preserves BC, DE, HL.
-; Expanding four slots saves a call, a register load and two mask
-; shifts per operator. B holds the fade level. The two masks stay
-; intact, even when adjacent operators take different envelopes.
-outputTL	macro	slot,regnum
-	ld	a,(ix+TR_TL+slot)
-	or	a
-	jp	p,fixed
-	add	a,(ix+TR_VOL)
-	bit	slot,e
-	jr	z,wrap
-	add	a,(ix+TR_FVVAL)
-wrap:	and	7Fh
-fixed:	bit	slot,d
-	jr	z,write
-	add	a,b
-	jp	p,write
-	ld	a,7Fh
-write:	ld	c,a
-	ld	a,regnum
-	push	de
-	call	WriteTrackFMReg
-	pop	de
-	endm
-
 FMWriteTLs:
 	rst	PcmSlot
 	bit	F_VOICE,(ix+TR_FLAGS)
@@ -1310,24 +1330,83 @@ FMWriteTLs:
 	jp	LevelDone
 DirectTL:
 	ld	h,(ix+TR_VOL)
-	fastTL	0,0
-	fastTL	1,8
+	ld	a,(ix+TR_TL+0)
+	call	FastOneTL
+	ld	a,l
+	add	a,8
+	ld	l,a
+	ld	a,(ix+TR_TL+1)
+	call	FastOneTL
 	rst	PcmSlot
-	fastTL	2,4
-	fastTL	3,12
+	ld	a,l
+	sub	4
+	ld	l,a
+	ld	a,(ix+TR_TL+2)
+	call	FastOneTL
+	ld	a,l
+	add	a,8
+	ld	l,a
+	ld	a,(ix+TR_TL+3)
+FastOneTL:
+	or	a
+	jp	p,.fixed
+	add	a,h
+	and	7Fh
+.fixed:	ex	af,af'
+.busy:	ld	a,(bc)
+	rlca
+	jr	c,.busy
+	ld	a,l
+	ld	(de),a
+	inc	e
+	nop
+	ex	af,af'
+	ld	(de),a
+	dec	e
 	ret
 FMLevelEnvelope:
 	ld	e,(ix+TR_FVMASK)
 FMLevelFade:
-	outputTL 0,40h
-	outputTL 1,48h
+	ld	a,(ix+TR_TL+0)
+	ld	c,40h
+	call	FMOutOneTL
+	ld	a,(ix+TR_TL+1)
+	ld	c,48h
+	call	FMOutOneTL
 	rst	PcmSlot
-	outputTL 2,44h
-	outputTL 3,4Ch
+	ld	a,(ix+TR_TL+2)
+	ld	c,44h
+	call	FMOutOneTL
+	ld	a,(ix+TR_TL+3)
+	ld	c,4Ch
+	call	FMOutOneTL
 LevelDone:
 	pop	bc
 	pop	de
 	pop	hl
+	ret
+
+; A = raw TL, C = regnum (40h/48h/44h/4Ch), B = FadeLevel, D = carrier mask, E = FV mask.
+; Rotates D and E right by one bit per slot.
+FMOutOneTL:
+	rrc	e
+	bit	7,a
+	jr	z,.fixed
+	jr	nc,.nofv
+	add	a,(ix+TR_FVVAL)
+.nofv:	add	a,(ix+TR_VOL)
+	and	7Fh
+.fixed:	rrc	d
+	jr	nc,.write
+	add	a,b
+	jp	p,.write
+	ld	a,7Fh
+.write:	ld	l,c
+	ld	c,a
+	ld	a,l
+	push	de
+	call	WriteTrackFMReg
+	pop	de
 	ret
 
 ; FF 06 envelope step on a sustained FM note.
@@ -1354,6 +1433,24 @@ FMVolEnvStep:
 	jp	FMWriteTLs
 .cmd:	cp	81h			; common parked hold: no base recovery needed
 	ret	z
+	call	VolEnvCmd
+	ld	(ix+TR_FVPOS),e
+	jr	nc,.setval
+	or	a
+	ret	z			; guard exhausted
+	cp	81h
+	ret	z
+	ld	a,7Fh			; 83h and others: hold at full attenuation
+	cp	(ix+TR_FVVAL)
+	ret	z
+	jr	.write
+
+; Shared volume-envelope command decoder (80h..84h) for FMVolEnvStep and PSGEnvStep.
+; Entry: HL = base + E, DE = pos (D = 0), A = command byte (>= 80h).
+; Exit:  E = updated pos.
+;        NC: A = plain data value (00h..7Fh) and E is already incremented past it.
+;        C:  A = parked command (81h, 83h, or unknown), or 0 if guard exhausted.
+VolEnvCmd:
 	inc	hl
 	ld	c,(hl)
 	dec	hl
@@ -1361,8 +1458,7 @@ FMVolEnvStep:
 	sbc	hl,de			; recover envelope base
 	ld	b,16
 	jr	.exec
-.read:	ld	e,(ix+TR_FVPOS)
-	ld	d,0
+.read:	ld	d,0
 	push	hl
 	add	hl,de
 	ld	a,(hl)
@@ -1370,34 +1466,28 @@ FMVolEnvStep:
 	ld	c,(hl)
 	pop	hl
 	or	a
-	jp	p,.val_adv
-.exec:	inc	(ix+TR_FVPOS)
+	jp	p,.val
+.exec:	inc	e
 	cp	80h
 	jr	z,.reset
-	cp	81h
-	jr	z,.hold
 	cp	82h
 	jr	z,.jump
 	cp	84h
 	jr	z,.skip
-	dec	(ix+TR_FVPOS)		; 83h and others: hold at full attenuation
-	ld	a,7Fh
-	cp	(ix+TR_FVVAL)
-	ret	z
-	jr	.write
-.val_adv:
-	inc	(ix+TR_FVPOS)
-	jr	.setval
-.reset:	ld	(ix+TR_FVPOS),0
-	djnz	.read
+	dec	e			; 81h, 83h or unknown: park on command
+	scf
 	ret
-.hold:	dec	(ix+TR_FVPOS)
+.val:	inc	e
+	or	a			; NC
 	ret
-.jump:	ld	(ix+TR_FVPOS),c
-	djnz	.read
-	ret
-.skip:	inc	(ix+TR_FVPOS)
-	djnz	.read
+.reset:	ld	e,0
+	jr	.next
+.jump:	ld	e,c
+	jr	.next
+.skip:	inc	e
+.next:	djnz	.read
+	xor	a
+	scf
 	ret
 
 ; ---------------------------------------------------------------------------
@@ -1503,7 +1593,6 @@ PSGExpire:
 	; Both caches are live, so tone output is enabled (including E7
 	; noise). The attack can't have modulation. Send the new period.
 	ld	(ix+TR_NOTE),c
-	ld	a,c
 	call	PSGNewPitch
 	ld	a,(ix+TR_DETUNE)
 	or	a
@@ -1532,7 +1621,7 @@ PSGExpire:
 	ret	z
 	ld	a,c
 	or	a
-	jr	z,.bare
+	jp	z,.bare
 	cp	80h
 	jp	z,.rest
 	call	PSGNoteFreq
@@ -1556,11 +1645,7 @@ PSGExpire:
 	jr	z,.attack		; common case: no modulation active
 	jp	m,.f0
 	ld	c,a
-	xor	a
-	ld	(ix+TR_MENVPOS),a
-	ld	(ix+TR_MENVMULT),a
-	ld	(ix+TR_MENVCACHE),a
-	ld	(ix+TR_MENVCACHE+1),a
+	call	ClearModEnv
 	ld	a,c
 	call	ModEnvStep
 	ret	c			; a held modulation envelope: nothing is written
@@ -1622,7 +1707,6 @@ PSGNewPitch:
 	cp	84
 	jr	nc,.clamp
 .index:	add	a,a
-	add	a,PSGPeriodTable&0FFh
 	ld	l,a
 	ld	h,PSGPeriodTable>>8
 	ld	a,(hl)
@@ -1704,6 +1788,7 @@ PSGWriteVol:
 	add	a,10h
 	bit	F_NOISE,(ix+TR_FLAGS)
 	jr	z,PSGOutVol
+.noisechk:
 	add	a,20h			; noise mode: PSG3 reaches the noise volume
 	ld	b,a
 	and	0F0h
@@ -1733,14 +1818,7 @@ PSGWriteVol:
 	or	c
 	add	a,10h
 	bit	F_NOISE,(ix+TR_FLAGS)
-	jr	z,.rawchk
-	add	a,20h
-	ld	b,a
-	and	0F0h
-	cp	0F0h
-	ld	a,b
-	jr	z,PSGOutVol
-	jr	.other
+	jr	nz,.noisechk
 .rawchk:
 	ld	b,a			; sums of 20h and up reach other registers
 	and	0F0h
@@ -1800,18 +1878,18 @@ PSGSilenceStop:
 
 PSGDropCaches:
 	push	hl
+	push	de
+	push	bc
 	ld	hl,Tracks+SLOT_PSG*TR_SIZE+TR_FLAGS
-	ld	a,(hl)
+	ld	de,TR_SIZE
+	ld	b,3
+.drop:	ld	a,(hl)
 	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
 	ld	(hl),a
-	ld	hl,Tracks+(SLOT_PSG+1)*TR_SIZE+TR_FLAGS
-	ld	a,(hl)
-	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
-	ld	(hl),a
-	ld	hl,Tracks+(SLOT_PSG+2)*TR_SIZE+TR_FLAGS
-	ld	a,(hl)
-	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
-	ld	(hl),a
+	add	hl,de
+	djnz	.drop
+	pop	bc
+	pop	de
 	pop	hl
 	ret
 
@@ -1836,54 +1914,16 @@ PSGEnvStep:
 	jr	z,.rest0
 	cp	83h			; common parked silence: skip base recovery
 	jr	z,.sil0
-	inc	hl
-	ld	c,(hl)
-	dec	hl
-	or	a
-	sbc	hl,de			; recover envelope base
-	ld	b,16
-	jr	.exec
-.read:	ld	e,(ix+TR_ENVPOS)
-	ld	d,0
-	push	hl
-	add	hl,de
-	ld	a,(hl)
-	inc	hl
-	ld	c,(hl)
-	pop	hl
-	or	a
-	jp	p,.val_adv
-.exec:	inc	(ix+TR_ENVPOS)
-	cp	80h
-	jr	z,.reset
+	call	VolEnvCmd
+	ld	(ix+TR_ENVPOS),e
+	jr	nc,.value
 	cp	81h
-	jr	z,.rest
-	cp	82h
-	jr	z,.jump
+	jr	z,.rest0
 	cp	83h
-	jr	z,.silence
-	cp	84h
-	jr	z,.skip
-	dec	(ix+TR_ENVPOS)		; unknown command: park
-	ret
-.val_adv:
-	inc	(ix+TR_ENVPOS)
-	jr	.value
-.reset:	ld	(ix+TR_ENVPOS),0
-	djnz	.read
-	ret
-.rest:	dec	(ix+TR_ENVPOS)
-.rest0:	set	F_REST,(ix+TR_FLAGS)
-	ret
-.jump:	ld	(ix+TR_ENVPOS),c
-	djnz	.read
-	ret
-.silence:
-	dec	(ix+TR_ENVPOS)
+	ret	nz			; unknown command or guard: stay parked
 .sil0:	set	F_REST,(ix+TR_FLAGS)
 	jp	PSGSilenceRest
-.skip:	inc	(ix+TR_ENVPOS)
-	djnz	.read
+.rest0:	set	F_REST,(ix+TR_FLAGS)
 	ret
 
 ; ---------------------------------------------------------------------------
@@ -1997,9 +2037,11 @@ ParseSettings:
 	dec	b
 	ld	a,(hl)
 	inc	hl
+	cp	(ix+TR_DETUNE)
+	jr	z,.detok
 	ld	(ix+TR_DETUNE),a
 	res	F_FCACHE,(ix+TR_FLAGS)
-	ld	a,(hl)
+.detok:	ld	a,(hl)
 	cp	0E8h
 	jr	nz,.event
 	inc	hl
@@ -2007,20 +2049,30 @@ ParseSettings:
 	ld	a,(hl)
 	inc	hl
 	or	a
-	jr	z,.fill
+	jr	nz,.fillmul
+	cp	(ix+TR_FILL)
+	jr	z,.fillok
+	jr	.fill
+.fillmul:
 	push	bc
 	call	MulDiv
 	pop	bc
 .fill:	ld	(ix+TR_FILL),a
 	ld	(ix+TR_FILLCNT),a
+.fillok:
 	ld	a,(hl)
 	cp	0FAh
 	jr	nz,.env
 	inc	hl
 	dec	b
-	res	7,(ix+TR_MODCTL)	; E1 above already invalidated the pitch
-	ld	a,(hl)
-.env:	cp	0F5h
+	bit	7,(ix+TR_MODCTL)
+	jr	z,.faok
+	res	7,(ix+TR_MODCTL)
+	res	F_FCACHE,(ix+TR_FLAGS)
+.faok:	ld	a,(hl)
+.env:	cp	0E0h
+	jr	c,.event_note
+	cp	0F5h
 	jr	nz,.event
 	inc	hl
 	dec	b
@@ -2029,6 +2081,10 @@ ParseSettings:
 .event:	inc	hl
 	cp	0E0h
 	jr	nc,.more
+	jr	.chkrep
+.event_note:
+	inc	hl
+.chkrep:
 	; The prefix above contains only absolute, local settings (apart
 	; from a possible initial F3). Include the note and its duration.
 	bit	7,b			; B carries the FM/PSG distinction in bit 7
@@ -2159,6 +2215,7 @@ AttackResetRest:
 	or	a
 	ret	z
 	ret	m
+ClearModEnv:
 	xor	a
 	ld	(ix+TR_MENVPOS),a
 	ld	(ix+TR_MENVMULT),a
@@ -2213,28 +2270,24 @@ ModStepF0:
 	add	hl,de
 	ld	(ix+TR_MACC),l
 	ld	(ix+TR_MACC+1),h
-	dec	(ix+TR_MSTEPC)
-	jr	nz,.changed
-	ld	a,(ix+TR_MSTEPS)
-	ld	(ix+TR_MSTEPC),a
-	ld	a,(ix+TR_MCURDELTA)
-	neg
-	ld	(ix+TR_MCURDELTA),a
-.changed:
+	call	.stepflip
 	or	1			; NC, NZ (MACC updated)
 	ret
 .wait:	ld	(ix+TR_MDLYC),a
 	xor	a			; NC, Z (unchanged, C preserved)
 	ret
 .steps_same:
+	call	.stepflip
+	xor	a			; NC, Z (unchanged, C preserved)
+	ret
+.stepflip:
 	dec	(ix+TR_MSTEPC)
-	jr	nz,.same
+	ret	nz
 	ld	a,(ix+TR_MSTEPS)
 	ld	(ix+TR_MSTEPC),a
 	ld	a,(ix+TR_MCURDELTA)
 	neg
 	ld	(ix+TR_MCURDELTA),a
-.same:	xor	a			; NC, Z (unchanged, C preserved)
 	ret
 
 ; A = modulation envelope ID (1..7Fh).
@@ -2279,13 +2332,9 @@ ModEnvStep:
 	jr	z,.hold0
 	cp	83h
 	jr	z,.hold0
-	inc	hl
-	ld	c,(hl)
-	dec	hl
 	or	a
 	sbc	hl,de			; recover envelope base
 	ld	b,16
-	jr	.exec
 .read:	ld	e,(ix+TR_MENVPOS)
 	ld	d,0
 	push	hl
@@ -2304,32 +2353,23 @@ ModEnvStep:
 	cp	83h
 	jr	z,.hold
 	cp	84h
-	jr	z,.mult
-	jr	.val
-.exec:	inc	(ix+TR_MENVPOS)
-	cp	80h
-	jr	z,.reset
-	cp	82h
-	jr	z,.jump
+	jr	nz,.val
 .mult:	inc	(ix+TR_MENVPOS)
 	ld	a,(ix+TR_MENVMULT)
 	add	a,c
 	ld	(ix+TR_MENVMULT),a
+.mnext2:
 	djnz	.read
 	or	1			; NC, NZ (C was clobbered)
 	ret
 .reset:	ld	(ix+TR_MENVPOS),0
-	djnz	.read
-	or	1
-	ret
+	jr	.mnext2
 .hold:	dec	(ix+TR_MENVPOS)
 .hold0:	set	F_HOLD,(ix+TR_FLAGS)
 	scf
 	ret
 .jump:	ld	(ix+TR_MENVPOS),c
-	djnz	.read
-	or	1
-	ret
+	jr	.mnext2
 
 ; HL = envelope directory, A = 1-based ID. Returns HL = envelope with NZ,
 ; or Z when there is no directory, ID or entry. Carry is clear; preserves C.
@@ -2383,12 +2423,17 @@ SetError:
 ; handler returns HL past its operands (or at the jump target).
 ; ===========================================================================
 DoFlag:
-	add	a,a
-	add	a,a			; E0..FF -> 80..FC
+	add	a,a			; E0..FF -> C0..FE
 	ld	e,a
 	ld	d,FlagTable>>8
 	ex	de,hl
-	jp	(hl)
+	ld	a,(hl)
+	inc	l
+	ld	h,(hl)
+	ld	l,a
+	ex	de,hl
+	push	de
+	ret
 
 cfUnsupported:
 	ld	a,ERR_FLAG
@@ -2397,7 +2442,6 @@ cfUnsupported:
 
 cfSkip1:
 	inc	hl
-cfNone:
 	ret
 
 cfPan:
@@ -2477,22 +2521,13 @@ cfSetVol:
 cfVol2:
 	inc	hl			; the first operand is ignored
 cfVolAdd:
-	ld	c,(hl)
+	ld	e,(hl)
 	inc	hl
 	ld	a,(ix+TR_KIND)
 	cp	K_FM
 	ret	nz
-	ld	a,(ix+TR_VOL)
-	bit	7,c
-	jr	nz,.down
-	add	a,c
-	jp	p,.set
-	ld	a,7Fh
-	jr	.set
-.down:	add	a,c
-	jr	c,.set
-	xor	a
-.set:	cp	(ix+TR_VOL)
+	call	ClampFMVol
+	cp	(ix+TR_VOL)
 	jr	nz,.write
 	ld	a,(ix+TR_VOICEID)
 	inc	a
@@ -2501,8 +2536,18 @@ cfVolAdd:
 .write:	ld	(ix+TR_VOL),a
 	jp	FMWriteTLs
 
-cfTie:
-	set	F_TIE,(ix+TR_FLAGS)
+; A = clamp((ix+TR_VOL) + signed E, 0, 7Fh).
+ClampFMVol:
+	ld	a,(ix+TR_VOL)
+	bit	7,e
+	jr	nz,.down
+	add	a,e
+	ret	p
+	ld	a,7Fh
+	ret
+.down:	add	a,e
+	ret	c
+	xor	a
 	ret
 
 cfFill:
@@ -2610,6 +2655,7 @@ cfVoice:
 .fuse:	ld	a,i
 	cp	2
 	jr	c,.upload
+	ld	b,a
 	ld	a,(hl)
 	cp	0E4h
 	jr	z,.fe4
@@ -2617,43 +2663,25 @@ cfVoice:
 	jr	z,.fe0
 	cp	0E6h
 	jr	nz,.upload
-	ld	a,i
-	dec	a
-	ld	i,a
 	inc	hl
 	ld	e,(hl)
-	inc	hl
-	ld	a,(ix+TR_VOL)
-	bit	7,e
-	jr	nz,.fe6d
-	add	a,e
-	jp	p,.fe6s
-	ld	a,7Fh
-	jr	.fe6s
-.fe6d:	add	a,e
-	jr	c,.fe6s
-	xor	a
-.fe6s:	ld	(ix+TR_VOL),a
-	jr	.fuse
-.fe4:	ld	a,i
-	dec	a
-	ld	i,a
-	inc	hl
+	call	ClampFMVol
+	jr	.fvol
+.fe4:	inc	hl
 	ld	a,(hl)
-	inc	hl
 	cpl
 	and	7Fh
-	ld	(ix+TR_VOL),a
-	jr	.fuse
-.fe0:	ld	a,i
-	dec	a
-	ld	i,a
-	inc	hl
+.fvol:	ld	(ix+TR_VOL),a
+	jr	.fnext
+.fe0:	inc	hl
 	ld	a,(ix+TR_PAN)
 	and	3Fh
 	or	(hl)
-	inc	hl
 	ld	(ix+TR_PAN),a
+.fnext:	inc	hl
+	ld	a,b
+	dec	a
+	ld	i,a
 	jr	.fuse
 .upload:
 	ld	a,c
@@ -2663,18 +2691,15 @@ cfVoice:
 	ret
 
 cfModSetup:
-	ld	a,(hl)
-	inc	hl
-	ld	(ix+TR_MDELAY),a
-	ld	a,(hl)
-	inc	hl
-	ld	(ix+TR_MRATE),a
-	ld	a,(hl)
-	inc	hl
-	ld	(ix+TR_MDELTA),a
-	ld	a,(hl)
-	inc	hl
-	ld	(ix+TR_MSTEPS),a
+	push	ix
+	pop	de
+	ld	a,TR_MDELAY
+	add	a,e
+	ld	e,a
+	jr	nc,.msnc
+	inc	d
+.msnc:	ld	bc,4
+	ldir
 	ld	(ix+TR_MODCTL),80h
 	ret
 
@@ -2700,15 +2725,10 @@ ModEnvSelect:
 	ld	(ix+TR_MODCTL),a
 	res	F_FCACHE,(ix+TR_FLAGS)
 	or	a
-	jr	nz,.env
+	jp	nz,ClearModEnv
 	ld	(ix+TR_MACC),a
 	ld	(ix+TR_MACC+1),a
-.env:	xor	a
-	ld	(ix+TR_MENVPOS),a
-	ld	(ix+TR_MENVMULT),a
-	ld	(ix+TR_MENVCACHE),a
-	ld	(ix+TR_MENVCACHE+1),a
-	ret
+	jp	ClearModEnv
 
 cfModOff:
 	res	7,(ix+TR_MODCTL)
@@ -2783,20 +2803,7 @@ cfLoop:
 	ld	a,(hl)
 	inc	hl
 	and	7
-	jr	nz,.other
-	; Fast path for loop counter 0 (the common case).
-	ld	a,(ix+TR_LOOP)
-	or	a
-	jr	nz,.cnt0
-	ld	a,(hl)
-.cnt0:	inc	hl
-	dec	a
-	ld	(ix+TR_LOOP),a
-	jr	nz,cfJump
-	inc	hl
-	inc	hl
-	ret
-.other:	add	a,TR_LOOP
+	add	a,TR_LOOP
 	ld	e,a
 	ld	d,0
 	push	ix
@@ -2818,20 +2825,6 @@ cfLoop:
 
 cfCall:
 	ld	a,(ix+TR_SP)
-	or	a
-	jr	nz,.nested
-	; Fast path for call depth 0 -> 1 (most songs use depth 1).
-	ld	(ix+TR_SP),1
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	inc	hl
-	ld	(ix+TR_STACK),l
-	ld	(ix+TR_STACK+1),h
-	ld	hl,(SongBase)
-	add	hl,de
-	ret
-.nested:
 	cp	MAX_DEPTH
 	jr	nc,cfStackError
 	inc	(ix+TR_SP)
@@ -2856,13 +2849,6 @@ cfCall:
 cfReturn:
 	ld	a,(ix+TR_SP)
 	dec	a
-	jr	nz,.nested
-	; Fast path for call depth 1 -> 0.
-	ld	(ix+TR_SP),a
-	ld	l,(ix+TR_STACK)
-	ld	h,(ix+TR_STACK+1)
-	ret
-.nested:
 	cp	0FFh
 	jr	z,cfStackError
 	ld	(ix+TR_SP),a
@@ -2905,7 +2891,7 @@ cfMeta:
 	ret	z			; 07 spindash reset
 	jp	cfUnsupported
 .skip3:	inc	hl
-	inc	hl
+.skip2:	inc	hl
 .skip1:	inc	hl
 	ret
 .tempo:	ld	a,(hl)
@@ -2931,7 +2917,10 @@ cfMeta:
 	or	90h
 	ex	af,af'
 	jp	FMWrite4Ops		; writes 90h, 98h, 94h, 9Ch (+ch), HL += 4
-.fmenv:	ld	a,(hl)			; restarts the envelope at level 0 and
+.fmenv:	ld	a,(ix+TR_KIND)
+	cp	K_FM
+	jr	nz,.skip2
+	ld	a,(hl)			; restarts the envelope at level 0 and
 	inc	hl			; refreshes the TLs at once
 	ld	(ix+TR_FVENV),a
 	ld	a,(hl)
@@ -2941,9 +2930,6 @@ cfMeta:
 	xor	a
 	ld	(ix+TR_FVVAL),a
 	ld	(ix+TR_FVPOS),a
-	ld	a,(ix+TR_KIND)
-	cp	K_FM
-	ret	nz
 	jp	FMWriteTLs
 
 ; ===========================================================================
@@ -2969,9 +2955,6 @@ FadeStep:
 	ld	(PcmSlot),a
 	ret
 .end:	call	SilenceAll
-	xor	a
-	ld	(Playing),a
-	ld	(Fading),a
 	ld	a,STAT_FADED
 	ld	(ST_STATUS),a
 	ret
@@ -3010,6 +2993,25 @@ FadeRefresh:
 ; DAC
 ; ===========================================================================
 
+; Decode one DPCM byte from (BC) into two PCM bytes at (DE) and (DE+1).
+; Entry: BC = ROM ptr, DE = ring write ptr (D = PCM_CACHE>>8), H = DPCM_HI>>8, A' = running acc.
+; Exit:  BC += 1, E += 2, H restored to DPCM_HI>>8, A' updated. Clobbers A, L.
+decodeDpcm	macro
+	ld	a,(bc)
+	inc	bc
+	ld	l,a
+	ex	af,af'
+	add	a,(hl)
+	ld	(de),a
+	inc	e
+	inc	h
+	add	a,(hl)
+	ld	(de),a
+	inc	e
+	ex	af,af'
+	dec	h
+	endm
+
 ; Two hits can fall in a single V-blank. Reserve the first eighth of
 ; a frame of the outgoing hit in the ring, bounded by the sample's end.
 ; The next track walk now plays from the head of that queue while
@@ -3027,9 +3029,17 @@ DacPrime:
 	; drain, even if the replacement uses a much slower clock.
 	ld	a,(DacRate)
 	dec	a
+	cp	QFRAME_SIZE
+	jr	nc,.calcqf
+	add	a,QuarterFrameBytes&0FFh
 	ld	l,a
 	ld	h,QuarterFrameBytes>>8
 	ld	d,(hl)			; whole bytes in a quarter frame
+	jr	.gotqf
+.calcqf:
+	inc	a			; restore rate (0 = 256)
+	call	CalcQuarterFrame
+.gotqf:
 	ld	a,d
 	cp	30h
 	ld	a,255
@@ -3048,18 +3058,13 @@ DacPrime:
 	ld	a,d
 	srl	a
 	inc	a
+	ld	hl,DacDpcm
+	bit	7,(hl)
+	jr	nz,.dpcm_prime
 	and	0FEh
-	inc	a
-	ld	hl,(DacLeft)
-	ld	c,a
-	ld	a,h
-	or	a
-	jr	nz,.copy
-	ld	a,l
-	cp	c
-	jr	nc,.copy
-	ld	c,a
-.copy:	ld	b,0
+	inc	a			; PCM: odd sample count
+	call	.clamp
+	ld	b,0
 	push	bc
 	ld	hl,(DacPtr)
 	; Queue at the end of the page. INC L sets Z on the last byte
@@ -3069,6 +3074,52 @@ DacPrime:
 	ld	e,a
 	ld	d,PCM_CACHE>>8
 	ldir
+	jr	.primed
+.clamp:	ld	hl,(DacLeft)
+	ld	c,a
+	ld	a,h
+	or	a
+	ret	nz
+	ld	a,l
+	cp	c
+	ret	nc
+	ld	c,a
+	ret
+.dpcm_prime:
+	srl	a			; DPCM: k ROM bytes (2k samples)
+	call	.clamp
+	ld	a,c
+	add	a,a			; 2k decoded samples
+	ld	b,0
+	ld	c,a
+	push	bc
+	xor	a
+	sub	c
+	ld	e,a
+	ld	d,PCM_CACHE>>8
+	ld	bc,(DacPtr)
+	ld	h,DPCM_HI>>8
+	ld	a,80h
+	ex	af,af'
+	bit	1,e			; odd k -> E is 2 mod 4: enter at 2nd half
+	jr	nz,.dloop2
+.dloop:	decodeDpcm
+.dloop2:
+	ld	a,(bc)
+	inc	bc
+	ld	l,a
+	ex	af,af'
+	add	a,(hl)
+	ld	(de),a
+	inc	e
+	inc	h
+	add	a,(hl)
+	ld	(de),a
+	ex	af,af'
+	dec	h
+	inc	e
+	jr	nz,.dloop
+.primed:
 	ld	a,(MusicBank)
 	call	SelectBank
 	pop	de
@@ -3174,9 +3225,14 @@ DacTrigger:
 	inc	hl
 	ld	e,(hl)
 	inc	hl
-	ld	d,(hl)
+	ld	a,(hl)			; bit 7: 1 = PCM (8000h..FFFFh), 0 = DPCM (0000h..7FFFh)
 	inc	hl
+	ld	d,a
+	set	7,d
 	ld	(DacPtr),de
+	and	80h
+	xor	80h			; 00h = PCM, 80h = DPCM
+	ld	(DacDpcm),a
 	ld	a,27h			; FM3 normal mode
 	ld	(YM_A0),a
 	xor	a
@@ -3288,68 +3344,107 @@ PcmBack:
 	ld	a,(VCOUNT)
 	jr	PcmNow
 
-; Q8.8 scanlines per sample = (271 + 26r) * 32 / 57.
-; Every 57 increments of the rate byte adds exactly 832 units.
-; Round once here. The slow initialiser adds 832 per complete group.
-ClockSteps:
-_rate	set	0
-	rept	57
-	dw	((271+26*_rate)*32+28)/57
-_rate	set	_rate+1
-	endm
-
+; Compute Q8.8 scanlines per sample = round((271 + 26r) * 32 / 57)
+; = floor((8700 + 832r) / 57) = 152 + 14r + floor((36 + 34r) / 57).
+; Exact for all 256 rates (r = 1..256, rate 0 = 256); 36 + 34r <= 8740 < 57*256.
 InitClock:
 	ld	a,(DacRate)
-	call	SetPace
+	ld	hl,PcmBurst
+	ld	bc,Fast
+	ld	de,DpcmFast
+	dec	a
+	cp	BURST_RATES
+	jr	nc,.paceset
+	ld	hl,PcmBurst2
+	ld	bc,CatchUp
+	ld	de,DpcmCatchUp
+.paceset:
+	ld	(PcmRepeat+1),hl
+	ld	(DacLate+1),bc
+	ld	(DpcmLate+1),de
+	ld	hl,TailFast
+	jr	nc,.tailset
+	ld	hl,TailCatchUp
+.tailset:
+	ld	(TailLate+1),hl
+	inc	a
 	ld	(WaitFirst+1),a
 	ld	(WaitLast+1),a
 	ld	(TailDelay+1),a
-	exx
-	ld	bc,PCM_CACHE
-	or	a
-	jr	z,.slow
-	cp	57
-	jr	nc,.slow
+	ld	hl,DacDpcm
+	bit	7,(hl)
+	jr	z,.clock
+	ld	hl,0418h		; jr $+6 for rate 1 (skip djnz + ld b)
+	cp	1
+	jr	z,.dwset
+	ld	l,06h			; ld b, rate-1 for rates 2..26
+	ld	h,a
+	dec	h
+.dwset:	ld	(DpcmWait1),hl
+	ld	(DpcmWait2),hl
+.clock:	exx
+	dec	a
+	cp	CLOCK_CACHE_SIZE
+	jr	nc,.calc
 	add	a,a
+	add	a,ClockCache&0FFh
 	ld	l,a
-	ld	h,0
-	ld	de,ClockSteps
-	add	hl,de
+	ld	h,ClockCache>>8
 	ld	e,(hl)
-	inc	hl
+	inc	l
 	ld	d,(hl)
-.start:	ld	a,(VCOUNT)
+	jr	.gotstep
+.calc:	inc	a
+	call	CalcClockStep
+.gotstep:
+	ld	bc,PCM_CACHE
+	ld	a,(VCOUNT)
 	ld	(PcmLast+1),a
 	inc	a
 	ld	h,a
 	ld	l,128
 	exx
 	ret
-.slow:
-	ld	hl,0
-	ld	de,832
+
+; Compute DE = round((271 + 26r) * 32 / 57) = 152 + 14r + floor((36 + 34r) / 57)
+; for rate A (0 = 256). Exact for all 256 rates; called at boot for 01h..10h
+; and on demand by InitClock for slower rates.
+CalcClockStep:
+	ld	l,a
+	ld	h,0
 	or	a
-	jr	nz,.test
-	ld	hl,4*832
-	ld	a,256-4*57
-.test:	cp	57
-	jr	c,.done
-	sub	57
-	add	hl,de
-	jr	.test
-.done:	add	a,a
-	ld	e,a
-	ld	d,0
-	push	hl
-	ld	hl,ClockSteps
-	add	hl,de
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	pop	hl
-	add	hl,de
+	jr	nz,.nz
+	inc	h			; rate 0 -> 256
+.nz:	add	hl,hl			; 2r
+	ld	d,h
+	ld	e,l			; DE = 2r
+	add	hl,hl			; 4r
+	add	hl,hl			; 8r
+	add	hl,hl			; 16r
+	push	hl			; save 16r
+	add	hl,hl			; 32r
+	add	hl,de			; 34r
+	ld	bc,36
+	add	hl,bc			; HL = 34r + 36
+	ld	b,8
+	ld	c,57
+.div:	add	hl,hl
+	ld	a,h
+	sub	c
+	jr	c,.no
+	ld	h,a
+	inc	l
+.no:	djnz	.div
+	ld	c,l
+	ld	b,0			; BC = floor((34r + 36) / 57)
+	pop	hl			; 16r
+	or	a
+	sbc	hl,de			; 14r
+	add	hl,bc
+	ld	bc,152
+	add	hl,bc			; 152 + 14r + quotient
 	ex	de,hl
-	jr	.start
+	ret
 
 ; Keep the sample bank mapped between VBlanks. HL/BC address the
 ; unread part of the sample. E and C' are write and read positions
@@ -3377,6 +3472,8 @@ StartStream:
 	ld	a,(DacBank)
 	call	SelectBank
 	call	InitClock
+	ld	a,80h
+	ld	(DacAcc),a		; DPCM accumulator resets to 80h on every trigger
 	ld	a,2
 	ld	(DacActive),a
 	ld	e,0
@@ -3393,14 +3490,15 @@ MapStream:
 	ld	bc,(DacLeft)
 	ld	a,2Ah
 	ld	(YM_A0),a
-	xor	a
-	ld	(DacTickCmp+1),a
-	; The interrupt may have arrived while switching banks, before
-	; we restored the fall-through. Check the counters once here.
 	ld	a,(TicksDone)
 	ld	(TailTickCmp+1),a
 	ld	(SlowTickCmp+1),a
 	ld	d,a
+	ld	a,(DacDpcm)
+	or	a
+	jp	nz,DpcmMap
+	xor	a
+	ld	(DacTickCmp+1),a
 	ld	a,(ST_TICKS)
 	cp	d
 	jr	z,.synced
@@ -3495,7 +3593,8 @@ DacDrain:
 	sub	h
 	jp	z,TailDelay
 	cp	PCM_EARLY
-	jp	c,TailFast
+TailLate:
+	jp	c,TailCatchUp
 	cp	-4
 	jr	nc,TailEarly
 	ld	a,(IdleWrap+1)
@@ -3503,6 +3602,17 @@ DacDrain:
 	add	a,h
 	ld	h,a
 	jr	TailDelay
+TailCatchUp:
+	cp	2
+	jr	c,TailFast
+	add	hl,de
+	exx
+	ld	a,e
+	exx
+	cp	c
+	jr	z,DacDone
+	sendPcm
+	jr	TailFast
 TailEarly:
 	nop
 	nop
@@ -3529,6 +3639,7 @@ DacDoneAfter:
 DacBreak:
 	ld	(DacPtr),hl
 	ld	(DacLeft),bc
+DacBreakSaved:
 	ld	a,e
 	ld	(PcmEnd+1),a
 	exx
@@ -3543,7 +3654,12 @@ DacBreak:
 	ld	a,PCM_OFF
 	ld	(PcmSlot),a
 	ret
-.read:	ld	a,224
+.read:	ld	a,b
+	or	c
+	jr	nz,.more
+	ld	hl,PcmBurst		; draining final bytes: no reserve needed
+	ld	(PcmRepeat+1),hl
+.more:	ld	a,224
 	ld	(PcmLast+1),a
 	ld	hl,PcmPaced
 	ld	(PcmDispatch+1),hl
@@ -3556,6 +3672,11 @@ DacBreak:
 ; Poll for each deadline instead, yielding immediately at a V-blank.
 ; DJNZ bounds each wait even if the counter is latched by the host.
 SlowEntry:
+	ld	hl,SlowFill
+	ld	(SlowLoop+1),hl
+	ld	hl,DacBreak
+	ld	(SlowExit+1),hl
+	ld	hl,(DacPtr)
 	ld	a,(PcmLast+1)
 	ld	(SlowLast+1),a
 SlowFill:
@@ -3575,7 +3696,7 @@ SlowCheck:
 	ld	a,e
 	exx
 	cp	c
-	jp	z,DacDone
+	jr	z,DacDone
 	ld	b,60
 SlowPoll:
 	ld	a,(ST_TICKS)
@@ -3601,11 +3722,180 @@ SlowWrite:
 	sendPcm
 	add	hl,de
 	exx
-	jr	SlowFill
+SlowLoop:
+	jp	SlowFill
 SlowBreak:
 	ld	b,PCM_CACHE>>8
 	exx
-	jr	DacBreak
+SlowExit:
+	jp	DacBreak
+
+; ---------------------------------------------------------------------------
+; 4-bit DPCM fetch-side streaming (decodes ROM bytes into PCM_CACHE)
+; ---------------------------------------------------------------------------
+DpcmMap:
+	xor	a
+	ld	(DpcmTickCmp+1),a
+	ld	a,(ST_TICKS)
+	cp	d
+	jr	z,.dsynced
+	ld	a,DpcmBreak-DpcmTickCmp-2
+	ld	(DpcmTickCmp+1),a
+.dsynced:
+	add	hl,bc
+	ld	(DacEnd),hl
+	ld	d,PCM_CACHE>>8
+	ld	a,(DacAcc)
+	ex	af,af'
+	ld	a,(DacRate)
+	dec	a
+	cp	PAIR_RATES
+	jr	nc,DpcmSlowEntry
+	ld	a,b
+	or	a
+	jr	nz,.big
+	ld	a,c
+	cp	4
+	jr	c,.short
+.big:	dec	hl
+	dec	hl
+	dec	hl			; DacEnd - 3 (guaranteed 8001h..FFFDh)
+	ld	a,h
+	ld	(DpcmEndHi+1),a
+	ld	a,l
+	ld	(DpcmEndLo+1),a
+	ld	bc,(DacPtr)
+	ld	h,DPCM_HI>>8
+	jr	DpcmLoop
+.short:	ld	a,c
+	ld	bc,(DacPtr)
+	jp	DpcmTailCount
+
+DpcmSlowEntry:
+	ld	hl,DpcmSlowFill
+	ld	(SlowLoop+1),hl
+	ld	hl,DpcmBreak
+	ld	(SlowExit+1),hl
+	ld	bc,(DacPtr)
+	ld	a,(PcmLast+1)
+	ld	(SlowLast+1),a
+DpcmSlowFill:
+	ld	a,e
+	exx
+	sub	c
+	exx
+	cp	254
+	jr	nc,.chk
+	ld	hl,(DacEnd)
+	or	a
+	sbc	hl,bc
+	jr	z,.chk
+	ld	h,DPCM_HI>>8
+	call	DecodeOneDpcm
+.chk:	jp	SlowCheck
+
+DecodeOneDpcm:
+	decodeDpcm
+	ret
+
+DpcmBreak:
+	ex	af,af'
+	ld	(DacAcc),a
+	ld	(DacPtr),bc
+	ld	hl,(DacEnd)
+	or	a
+	sbc	hl,bc
+	ld	(DacLeft),hl
+	ld	b,h
+	ld	c,l
+	jp	DacBreakSaved
+
+DpcmFull:
+	jr	DpcmSecond
+DpcmLoop:
+	decodeDpcm			; 69 + W clocks for 2 decoded samples
+	exx
+	sendPcm
+	add	hl,de
+DpcmWait1:
+	ld	b,1			; InitClock patches to jr $+6 (r=1) or ld b,r-1 (r>=2)
+	djnz	$
+	ld	b,PCM_CACHE>>8
+	ld	a,c
+	exx
+	sub	e
+	cp	DPCM_GAP		; keep <= 253 queued (matching PCM_COUNT)
+	jr	c,DpcmFull
+	decodeDpcm
+DpcmSecond:
+	exx
+	sendPcm
+	ld	a,(VCOUNT)
+	sub	h
+	jp	z,DpcmWait2
+	cp	PCM_EARLY
+DpcmLate:
+	jp	c,DpcmCatchUp		; SetPace selects DpcmFast or DpcmCatchUp
+	cp	-4
+	jr	nc,DpcmEarly
+	ld	a,h
+DpcmIdleWrap:
+	sub	6
+	ld	h,a
+	jr	DpcmWait2
+DpcmEarly:
+	nop
+	nop
+	nop
+DpcmWait2:
+	ld	b,1			; InitClock patches to jr $+6 (r=1) or ld b,r-1 (r>=2)
+	djnz	$
+	ld	b,PCM_CACHE>>8
+DpcmFast:
+	add	hl,de
+	exx
+DpcmTickCmp:
+	jr	DpcmCheck		; IRQ patches this to JR DpcmBreak
+DpcmCheck:
+	ld	a,b
+DpcmEndHi:
+	cp	0
+	jp	c,DpcmLoop
+	jr	nz,DpcmTail
+	ld	a,c
+DpcmEndLo:
+	cp	0
+	jp	c,DpcmLoop
+DpcmTail:
+	ld	hl,(DacEnd)
+	or	a
+	sbc	hl,bc
+	ld	a,l
+DpcmTailCount:
+	or	a
+	jr	z,.drain
+	ld	h,DPCM_HI>>8
+.tl:	push	af
+.twait:	ld	a,e
+	exx
+	sub	c
+	exx
+	cp	254
+	jr	c,.tdec
+	exx
+	sendPcm
+	add	hl,de
+	ld	b,6			; >= 90 clocks YM busy margin
+	djnz	$
+	ld	b,PCM_CACHE>>8
+	exx
+	jr	.twait
+.tdec:	call	DecodeOneDpcm
+	pop	af
+	dec	a
+	jr	nz,.tl
+.drain:	ld	bc,0
+	jp	DacDrain
 
 ; ===========================================================================
 ; Chip access
@@ -3650,29 +3940,26 @@ WriteTrackFMReg:
 	ret
 
 WriteYM0:
-	push	af
-.busy:	ld	a,(YM_ST)
-	rlca
-	jr	c,.busy
-	pop	af
-	ld	(YM_A0),a
-	ex	af,af'
-	ld	a,c
-	ld	(YM_D0),a
-	ex	af,af'
-	ret
-
+	push	de
+	ld	e,0
+	jr	WriteYMPort
 WriteYM1:
+	push	de
+	ld	e,2
+WriteYMPort:
 	push	af
+	ld	d,YM_A0>>8
 .busy:	ld	a,(YM_ST)
 	rlca
 	jr	c,.busy
 	pop	af
-	ld	(YM_A1),a
+	ld	(de),a
+	inc	e
 	ex	af,af'
 	ld	a,c
-	ld	(YM_D1),a
+	ld	(de),a
 	ex	af,af'
+	pop	de
 	ret
 
 ; Keys off and silences every FM operator, the DAC and the PSG.
@@ -3681,6 +3968,9 @@ SilenceAll:
 	ld	(PcmSlot),a
 	xor	a
 	ld	(DacActive),a
+	ld	(Playing),a
+	ld	(Fading),a
+	ld	(FadeLevel),a
 	ld	hl,KeyCodes
 	ld	b,6
 .key:	ld	c,(hl)
@@ -3690,119 +3980,41 @@ SilenceAll:
 	djnz	.key
 	ld	a,80h
 	ld	c,0FFh
-.rr:	call	WriteYM0
-	call	WriteYM1
-	inc	a
-	cp	90h
-	jr	nz,.rr
+	call	.fill16
 	ld	a,40h
 	ld	c,7Fh
-.tl:	call	WriteYM0
-	call	WriteYM1
-	inc	a
-	cp	50h
-	jr	nz,.tl
+	call	.fill16
 	ld	a,2Bh
 	ld	c,0
 	call	WriteYM0
-	ld	hl,PSG_PORT
-	ld	(hl),9Fh
-	ld	(hl),0BFh
-	ld	(hl),0DFh
-	ld	(hl),0FFh
+	ld	a,9Fh
+.psg:	ld	(PSG_PORT),a
+	add	a,20h
+	jr	nc,.psg
 	ret
-
-; ===========================================================================
-; Tables
-; ===========================================================================
-
-KeyCodes:
-	db	0,1,2,4,5,6
+.fill16:
+	ld	b,16
+.f16:	call	WriteYM0
+	call	WriteYM1
+	inc	a
+	djnz	.f16
+	ret
 
 ; Output operators per algorithm, as stored slot bits (slot 0 = OP1,
 ; 1 = OP2, 2 = OP3, 3 = OP4). Used only to fade.
 AlgoCarriers:
 	db	08h,08h,08h,08h,0Ah,0Eh,0Eh,0Fh
 
-; PSG periods C2..B8 (interface values, music.md 5.3).
-PSGPeriodTable:
-	dw	3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3FFh,3F7h,3BEh,388h
-	dw	356h,326h,2F9h,2CEh,2A5h,280h,25Ch,23Ah,21Ah,1FBh,1DFh,1C4h
-	dw	1ABh,193h,17Dh,167h,153h,140h,12Eh,11Dh,10Dh,0FEh,0EFh,0E2h
-	dw	0D6h,0C9h,0BEh,0B4h,0A9h,0A0h,097h,08Fh,087h,07Fh,078h,071h
-	dw	06Bh,065h,05Fh,05Ah,055h,050h,04Bh,047h,043h,040h,03Ch,039h
-	dw	036h,033h,030h,02Dh,02Bh,028h,026h,024h,022h,020h,01Fh,01Dh
-	dw	01Bh,01Ah,018h,017h,016h,015h,013h,012h,011h,010h,000h,000h
-	if (PSGPeriodTable>>8) <> (($-1)>>8)
-	error "PSGPeriodTable crosses a page"
-	endif
-
-	if $ > 1900h
-	error "pitch tables exceed their page"
-	endif
-	org	1900h
-; Packed block/fnum table for 8 octaves (96 semitones, C..B, music.md 5.2).
-FMNoteTable:
-_blk	set	0
-	rept	8
-	dw	(_blk<<11)|644,(_blk<<11)|683,(_blk<<11)|723,(_blk<<11)|766
-	dw	(_blk<<11)|813,(_blk<<11)|860,(_blk<<11)|911,(_blk<<11)|965
-	dw	(_blk<<11)|1023,(_blk<<11)|1084,(_blk<<11)|1148,(_blk<<11)|1216
-_blk	set	_blk+1
-	endm
-
-	if (FMNoteTable>>8) <> (($-1)>>8)
-	error "FMNoteTable must fit in one page"
-	endif
-
-; Keep the two less common streaming paths in the space after the
-; pitch table. They share the pair loop's fetch and interrupt checks.
-;
-; Entered with shadow registers selected just after the second write.
-; At three or more lines late we have time for two more bytes. There
-; is always a third byte in the ring: the ordinary path fetched three
-; and the full path started with a reserve. After that write at most
-; 252 remain. Two fetches and one send bring us back to at most 253.
-CatchUp:
-	cp	3
-	jp	c,Fast
-	add	hl,de
-	sendPcm
-	add	hl,de
-	exx
-	ld	a,c
-	cp	2			; low byte alone proves two safe reads
-	jp	c,DacTickCmp		; otherwise recheck the full BC at the top
-	fetchPcm
-	fetchPcm
-	exx
-	sendPcm
-	jp	Fast
-
-; Called once per new sample. Pair a cap during sequencing with the
-; extra reads/writes during streaming. Restore A for the delay loops.
-SetPace:
-	ld	hl,PcmBurst
-	ld	bc,Fast
-	dec	a
-	cp	BURST_RATES
-	jr	nc,.set
-	ld	hl,PcmBurst2
-	ld	bc,CatchUp
-.set:	inc	a
-	ld	(PcmRepeat+1),hl
-	ld	(DacLate+1),bc
-	ret
 CodeEnd:
-QuarterFrameBytes equ	PCM_CACHE-256
-	if CodeEnd > QuarterFrameBytes
-	error "code overlaps sample rate table"
+BootArea	equ	DPCM_HI
+	if CodeEnd > BootArea
+	error "resident code overlaps DPCM tables"
 	endif
 
 ; This code is only reachable from Init, before BuildRates overwrites
-; its bytes. A later Play uses the normal voice loader. A hardware
+; DPCM_HI and DPCM_LO with the 4-bit DPCM lookup tables. A hardware
 ; reset always gets a fresh copy of the Z80 image from the host.
-	org	QuarterFrameBytes
+	org	BootArea
 ; Boot: the host installs the mailbox before reset and starts the song some
 ; frames later. Each FM track whose stream opens with EF gets that voice now,
 ; so the song's first frame does not have to upload them all at once.
@@ -3931,45 +4143,122 @@ InitChips:
 ; BuildRates runs once, after Preload. It lives in the PCM queue
 ; and replaces Preload with the PAL retrigger table.
 	org	PCM_CACHE
-; Store the number of whole bytes in a quarter frame for each rate.
-; Divide half a frame by (271 + 26 * rate), with 00h = 256 last.
-; HL is the remainder. B shifts out the low dividend bits and shifts
-; in the quotient. A failed subtraction is undone with carry set.
+; Store the number of whole bytes in a quarter frame for fast rates 01h..0Ch,
+; then build the two page-aligned 256-byte DPCM step tables (DPCM_HI, DPCM_LO),
+; overwriting Preload and InitChips.
 BuildRates:
 	ld	ix,QuarterFrameBytes
 	ld	de,271+26
-	xor	a			; 256 rates
-.rate:	ex	af,af'
-	ld	a,(MB_REGION)
-	or	a
-	ld	hl,FRAME_NTSC>>9
-	ld	b,(FRAME_NTSC/2)&0FFh
-	jr	z,.divide
-	ld	hl,FRAME_PAL>>9
-	ld	b,(FRAME_PAL/2)&0FFh
-.divide:
-	ld	a,8
-.bit:	rl	b
-	adc	hl,hl
-	sbc	hl,de
-	jr	nc,$+3
-	add	hl,de
-	ccf
-	dec	a
-	jr	nz,.bit
-	rl	b
-	ld	(ix+0),b
+	ld	c,QFRAME_SIZE
+.rate:	push	bc
+	push	de
+	call	CalcQuarterDiv
+	ld	(ix+0),d
+	pop	de
+	pop	bc
 	ld	hl,26
 	add	hl,de
 	ex	de,hl
 	inc	ix
-	ex	af,af'
-	dec	a
+	dec	c
 	jr	nz,.rate
+	; Cache Q8.8 scanline steps for fast rates 01h..0Ch in RAM.
+	ld	ix,ClockCache
+	ld	a,1
+.cc:	push	af
+	call	CalcClockStep
+	ld	(ix+0),e
+	ld	(ix+1),d
+	inc	ix
+	inc	ix
+	pop	af
+	inc	a
+	cp	CLOCK_CACHE_SIZE+1
+	jr	nz,.cc
+	; Build DPCM_HI[x] = DpcmSteps[x >> 4] and DPCM_LO[x] = DpcmSteps[x & 0Fh].
+	ld	hl,DpcmSteps
+	ld	d,DPCM_LO>>8
+	ld	e,0
+.dfill:	ld	a,e
+	and	0Fh
+	ld	c,a
+	ld	b,0
+	push	hl
+	add	hl,bc
+	ld	a,(hl)
+	ld	(de),a
+	pop	hl
+	ld	a,e
+	rrca
+	rrca
+	rrca
+	rrca
+	and	0Fh
+	ld	c,a
+	push	hl
+	add	hl,bc
+	ld	a,(hl)
+	dec	d
+	ld	(de),a
+	inc	d
+	pop	hl
+	inc	e
+	jr	nz,.dfill
 	ret
+DpcmSteps:
+	db	00h,01h,02h,04h,08h,10h,20h,40h
+	db	80h,0FFh,0FEh,0FCh,0F8h,0F0h,0E0h,0C0h
+
+	if $ > 1C00h
+	error "rate builder overlaps FMNoteTable"
+	endif
+
+	org	1C00h
+; Packed block/fnum table for 8 octaves (96 semitones, C..B, music.md 5.2).
+FMNoteTable:
+_blk	set	0
+	rept	8
+	dw	(_blk<<11)|644,(_blk<<11)|683,(_blk<<11)|723,(_blk<<11)|766
+	dw	(_blk<<11)|813,(_blk<<11)|860,(_blk<<11)|911,(_blk<<11)|965
+	dw	(_blk<<11)|1023,(_blk<<11)|1084,(_blk<<11)|1148,(_blk<<11)|1216
+_blk	set	_blk+1
+	endm
+
+	if (FMNoteTable>>8) <> (($-1)>>8)
+	error "FMNoteTable must fit in one page"
+	endif
+
+; Keep the two catch-up streaming paths in the space after FMNoteTable.
+CatchUp:
+	cp	3
+	jp	c,Fast
+	add	hl,de
+	sendPcm
+	add	hl,de
+	exx
+	ld	a,c
+	cp	2			; low byte alone proves two safe reads
+	jp	c,DacTickCmp		; otherwise recheck the full BC at the top
+	fetchPcm
+	fetchPcm
+	exx
+	sendPcm
+	jp	Fast
+
+DpcmCatchUp:
+	cp	3
+	jp	c,DpcmFast
+	add	hl,de
+	sendPcm
+	add	hl,de
+	exx
+	decodeDpcm
+	exx
+	sendPcm
+	jp	DpcmFast
 
 	if $ > RAM_START
-	error "rate builder overlaps work RAM"
+	error "catch-up routines overlap work RAM"
 	endif
 
 ; Pad the image to the full 8 KiB of Z80 RAM.

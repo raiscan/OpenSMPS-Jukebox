@@ -5,7 +5,7 @@ An independently written Mega Drive Z80 music driver for the S3K dialect of
 SMPS Z80 Type 2 music that OpenSMPS-Deck exports. It runs from an
 8192-byte Z80 RAM image and follows the host contract in
 [host.md](../spec/host.md) and the format in [music.md](../spec/music.md).
-The image identifies itself as `OpenSMPS Z80 r6` at `0010h`.
+The image identifies itself as `OpenSMPS Z80 r7` at `0010h`.
 
 It was written from those two documents, public YM2612, SN76489 and Z80
 documentation, and black-box runs of the spec oracle. No other driver's
@@ -32,31 +32,37 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 
 | Range | Use |
 | --- | --- |
-| `0000h`–`19FDh` | Resident code and tables. The FM pitch table occupies `1900h`–`19BFh` |
-| `19FEh`–`19FFh` | Spare from `CodeEnd` to the start of boot code |
-| `1A00h`–`1AFFh` | Voice preload and chip initialisation at boot, then 256 quarter-frame lengths |
-| `1B00h`–`1BFFh` | Rate table builder at boot, then a page-aligned ring of upcoming PCM bytes |
-| `1C00h`–`1EAAh` | Nine track records of 72 bytes each, followed by globals |
-| `1EABh`–`1EE6h` | Addresses of the first 30 FM voices. Larger IDs still use the full address calculation |
-| `1EE7h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
+| `0000h`–`00BFh` | Vectors, boot init, quarter-frame divider, `KeyCodes`, `cfTie`/`cfNone` |
+| `00C0h`–`00FFh` | Coordination flag dispatch table (2-byte pointers for `E0h`–`FFh`) |
+| `0100h`–`01A7h` | Page-aligned PSG period table (84 words) |
+| `01A8h`–`18FFh` | Resident code, PCM and 4-bit DPCM streaming loops, `AlgoCarriers` (`CodeEnd = 1900h`) |
+| `1900h`–`19FFh` | Voice preload and chip initialisation at boot, then `DPCM_HI` (256-byte high-nibble step table) |
+| `1A00h`–`1AFFh` | `DPCM_LO` (256-byte low-nibble step table, built at boot) |
+| `1B00h`–`1BFFh` | Boot table builder (`BuildRates`), then the page-aligned 256-byte decoded PCM ring (`PCM_CACHE`) |
+| `1C00h`–`1CBFh` | Page-aligned FM pitch table (`FMNoteTable`, 96 words) |
+| `1CC0h`–`1D07h` | `CatchUp` (PCM) and `DpcmCatchUp` (DPCM) fast catch-up paths |
+| `1D08h`–`1F50h` | Nine track records of 65 bytes each (mutually exclusive FM/PSG fields aliased) |
+| `1F51h`–`1F77h` | Globals, streaming state (`DacDpcm`, `DacAcc`, `DacEnd`) and bank shadows |
+| `1F78h`–`1FABh` | Cached tables for fast paths: `VoiceIndex` (8 voices), `QuarterFrameBytes` (`01h`–`0Ch`), `ClockCache` (`01h`–`0Ch`) |
+| `1FACh`–`1FEFh` | Stack from `1FF0h` down (68 bytes; assembly fails if work RAM passes `1FB4h`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
 Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
 and a short service routine, `PcmDispatch` selects the pacing path and the
-streaming loop patches its waits and tick comparisons. `SetDivider` sets
+streaming loops patch their waits and tick comparisons. `SetDivider` sets
 the target of `ParseSetDur` so that divider 1 bypasses the multiply. The
 interrupt handler counts ticks without touching the YM address latch or
 the ring.
 
 **Reload the whole image before a hardware reset.** The 68000 front end
 already does this for each selection. During the eight quiet frames
-`BuildRates` reuses the space occupied by the boot routines. In order
-`01` through `FF`, then `00` (256), it writes one byte per rate, the
-number of whole samples in a quarter of a frame. That's
-`floor(frame clocks / (2 × (271 + 26 × rate)))`. Only the double-hit
-path needs this table. The first PCM transfer can then overwrite
-`BuildRates` itself. An ordinary stop and play in the same region
-needs no reset.
+`BuildRates` populates `QuarterFrameBytes` and `ClockCache` for fast rates
+`01h`–`0Ch` (slower rates compute on demand with `CalcQuarterFrame` and
+`CalcClockStep`), then builds the two page-aligned 256-byte DPCM step
+tables (`DPCM_HI` at `1900h` and `DPCM_LO` at `1A00h`), overwriting the
+boot routines in `1900h`–`19FFh`. The first sample transfer can then
+overwrite `BuildRates` itself in `1B00h`–`1BFFh`. An ordinary stop and
+play in the same region needs no reset.
 
 ## Host protocol
 
@@ -142,10 +148,13 @@ continue. Every DAC note used must have a record (no bounds check).
 
 **Assets.** PSG volume envelopes (also used by `FF 06`) and modulation
 envelopes through 1-based directories; envelope commands `80`–`84` as in
-music.md 9.2. DAC samples are raw unsigned 8-bit PCM in one bank. The rate
-byte gives `297 + 26 × (rate − 1)` cycles per two samples (rate 0 = 256),
-the target interval. Actual pitch depends on cartridge waits, interrupts
-and how much work each track does.
+music.md 9.2. DAC samples are either unsigned 8-bit PCM (directory
+address bit 15 set: `8000h`–`FFFFh`) or 4-bit DPCM (bit 15 clear:
+`0000h`–`7FFFh`, mapped at `address | 8000h`; see [dpcm.md](../spec/dpcm.md)),
+each contained in one bank. The rate byte gives `297 + 26 × (rate − 1)`
+cycles per two samples (rate 0 = 256), the target interval for both
+formats. Actual pitch depends on cartridge waits, interrupts and how
+much work each track does.
 
 ## Semantics checked against the oracle
 
@@ -247,12 +256,27 @@ sound out of tune. A chord held up the sample during the track walk,
 then the player ran fast to make up for it. Correcting once per frame
 left that pitch change in the recording.
 
+**r7 adds native 4-bit DPCM on the fetch side.** Two consecutive
+256-byte page-aligned tables (`DPCM_HI` at `1900h` for `Step[x >> 4]`
+and `DPCM_LO` at `1A00h` for `Step[x & 0Fh]`) decode each ROM byte into
+two unsigned 8-bit samples directly into `PCM_CACHE` (`1B00h`–`1BFFh`)
+in `69 + W` Z80 clocks (`34.5 + W/2` clocks per sample), keeping the
+running accumulator in `A'` and switching tables with `inc h` / `dec h`.
+Because `PCM_CACHE` holds decoded 8-bit bytes for both formats, all
+send-side paths (`PcmPaced`, `PcmBurst*`, `PcmHead*`, `DacDrain` and
+`SlowWrite`) remain completely shared and unchanged, and the address
+trace tags both decoded ring bytes with their source DPCM ROM byte.
+The running accumulator resets to `80h` on every trigger and in
+`DacPrime` (without writing `80h`), so retriggers, PAL double hits,
+fades and `FADE_DAC_CUT` behave identically for PCM and DPCM.
+
 **r6 keeps the time in scanlines.** Use the [224-line video mode and
 free-running counter](../spec/host.md) the jukebox sets up. Each line
 takes 228 Z80 clocks in both regions. A sample interval is
 `(271 + 26 × rate) / 2` clocks. In 256ths of a line that comes to
-`round((271 + 26 × rate) × 32 / 57)`. Every 57 rates add exactly 832
-units, so `InitClock` only needs a table of 57 words.
+`round((271 + 26 × rate) × 32 / 57) = 152 + 14r + floor((36 + 34r) / 57)`.
+`BuildRates` caches rates `01h`–`0Ch` in `ClockCache`, and `CalcClockStep`
+computes slower rates on demand.
 
 - `HL'` holds the next deadline, with the line in H and the fraction
   in L. `DE'` holds the interval. Each byte advances the same deadline
