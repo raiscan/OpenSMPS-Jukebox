@@ -35,21 +35,24 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 | `0000h`–`00BFh` | Vectors, quarter-frame divider (`CalcQuarterFrame`), `KeyCodes`, `cfTie`/`cfNone`, `SetError`, `ClampFMVol`, `cfSetKey`/`cfKeyAdd` |
 | `00C0h`–`00FFh` | Coordination flag dispatch table (2-byte pointers for `E0h`–`FFh`) |
 | `0100h`–`01A7h` | Page-aligned PSG period table (84 words) |
-| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 words), PCM and 4-bit DPCM streaming loops (`CodeEnd = 18FDh`) |
+| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 words), PCM and 4-bit DPCM streaming loops (`CodeEnd = 1900h`) |
 | `1900h`–`19FFh` | Boot initialisation (`Init`, `Preload`, `InitChips`), then `DPCM_HI` (256-byte high-nibble step table) |
 | `1A00h`–`1AFFh` | `DPCM_LO` (256-byte low-nibble step table, built at boot) |
 | `1B00h`–`1BFFh` | Boot table builder (`BuildRates`), then the page-aligned 256-byte decoded PCM ring (`PCM_CACHE`) |
 | `1C00h`–`1CBFh` | Page-aligned FM pitch table (`FMNoteTable`, 96 words) |
 | `1CC0h`–`1D3Ch` | `CatchUp`, `DpcmCatchUp`, `WriteYM0`/`WriteYM1`, `AlgoCarriers`, `cfUnsupported`, `CmdStop`/`SilenceStatus` |
 | `1D3Dh`–`1F85h` | Nine track records of 65 bytes each (mutually exclusive FM/PSG fields aliased) |
-| `1F86h`–`1FA9h` | Globals, streaming state (`DacDpcm`, `DacAcc`, `DacEnd`) and bank shadow (`CurBank`) |
-| `1FAAh`–`1FC3h` | Cached tables for fast paths: `VoiceIndex` (6 voices) and `QuarterFrameBytes` (`01h`–`0Eh`) |
-| `1FC4h`–`1FEFh` | Stack from `1FF0h` down (44 bytes; measured peak call+IRQ depth including fade is 30 bytes; assembly fails if work RAM passes `1FC4h`) |
+| `1F86h`–`1FA7h` | Globals, streaming state (`DacDpcm`, `DacAcc`, `DacEnd`) and bank shadow (`CurBank`) |
+| `1FA8h`–`1FB5h` | `QuarterFrameBytes` fast-rate cache (`01h`–`0Eh`) |
+| `1FB6h`–`1FEFh` | Stack from `1FF0h` down (58 bytes; static worst-case call+IRQ depth is 32 bytes — 26 bytes spare — and measured peak including fades is 30 bytes; assembly fails if work RAM passes `1FBEh`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
 Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
 and a short service routine, `PcmDispatch` selects the pacing path and the
-streaming loops patch their waits, `MapDispatch` and tick comparisons.
+streaming loops patch their waits, `MapDispatch`, `DpcmFull` and tick
+comparisons. `SetVoiceTable` patches `FMLoadVoice` with the song's voice
+table pointer (or `RET` when there are no voices) so `25 × id` computes in
+102 clocks for any voice ID `00h`–`7Fh` with no voice cache in RAM.
 `SetDivider` patches `ParseSetDur` between `ld (ix+TR_DUR),a` and
 `jp ParseMulDur` so divider 1 has zero branch overhead. The interrupt
 handler counts ticks without touching the YM address latch or the ring.

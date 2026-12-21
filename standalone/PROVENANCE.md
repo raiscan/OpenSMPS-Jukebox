@@ -95,11 +95,18 @@ covers the exact and optimal least-squared-error encoder/decoder
 [host.md](spec/host.md), fetch-side Z80 DPCM decoding and supporting
 size/cycle optimisations in [opensmps.asm](driver/opensmps.asm) (r7),
 and the DPCM unit, trace and stress tests. OpenAI Codex GPT-6.3 Astra
-conducted an independent clean-room review that identified rate-dependent
-PAL stress misses, individual PCM timing regressions, deduplicated-sample
-checker collisions, fade stack depth and benchmark directory verification;
-Gemini 4 Neon resolved all five findings and added the permanent
-rate-under-stress sweep (`stress.py --rate-sweep`).
+conducted two independent clean-room reviews: the first identified
+rate-dependent PAL stress misses, individual PCM timing regressions,
+deduplicated-sample checker collisions, fade stack depth and benchmark
+directory verification; the second identified uncached high-voice-ID
+DPCM stress misses, `ParsePSG` chord-gap overhead, rate-band phase
+clustering on isolated tones, the 32-byte static worst-case stack depth
+and incomplete per-metric reporting. Gemini 4 Neon resolved all findings
+from both reviews, replaced the fixed voice cache with a 102-clock
+uncached `FMLoadVoice` (freeing 14 bytes of stack), added physical
+scanline phase-locking and DPCM loop wait symmetry, and extended the
+permanent `--variants` and `--rate-sweep` suites with uncached
+high-voice-ID cases (`combined-hi-voices` and `dpcm-combined-hi-voices`).
 
 ## What goes into a build
 

@@ -194,8 +194,10 @@ done
 Run the same load with progressively more patch changes, less time between
 chords, more commands per note, or one sustained PCM tone under the chords.
 Each line of the sweep describes a separate song in one region. The
-default set has 18 songs. Add `--variants` to include four PCM variations
-plus seven 4-bit DPCM variations (drum and tone cases), and
+default set has 18 songs. Add `--variants` to include four PCM variations,
+seven 4-bit DPCM variations (drum and tone cases), and two uncached
+high-voice-ID equivalents (`combined-hi-voices` and
+`dpcm-combined-hi-voices`, using voice IDs `120..123`), and
 `--require-match` to exit with a failure after reporting all the results
 if any timing or playback check fails.
 
@@ -216,8 +218,9 @@ contents. Add `--variants` to both `--generate` and `--benchmark` to
 include the extra cases on the emulator too.
 
 `--rate-sweep` sweeps all 256 kick rates (`81h`) and all 256 snare rates
-(`82h`) on both `combined` (PCM) and `dpcm-combined` (DPCM) in NTSC and
-PAL, catching any rate-dependent deadline miss under peak stress.
+(`82h`) on `combined`, `dpcm-combined`, `combined-hi-voices` and
+`dpcm-combined-hi-voices` in NTSC and PAL, catching any rate-dependent
+or high-voice-ID deadline miss under peak stress.
 
 Try adding `--rom-wait 0` to `--sweep` or `--rate-sweep`. That removes the extra
 bus waits and exposes writes that reach the YM too quickly. Try
