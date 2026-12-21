@@ -78,6 +78,24 @@ It doesn't inspect the game's implementation. That test is optional.
 Neither the ROM, its driver, the comparison cartridges nor any recorded
 game data are inputs to the standalone build.
 
+## 4-bit DPCM samples
+
+Claude Opus 5.5 wrote the [DPCM format specification](spec/dpcm.md) and
+test vectors (`tests/fixtures/dpcm-walk.*`) from black-box observations
+made with [dpcm_observe.py](tests/dpcm_observe.py) on synthetic songs,
+without reading any retail sound driver code or disassembly.
+
+Gemini 4 Neon implemented 4-bit DPCM cleanly from that specification,
+the test vectors, the existing `standalone/` tree, public Z80/YM2612
+documentation and the test harness, without inspecting any game ROM,
+retail driver, OpenGGF or OpenSMPS-Deck Java codec source. That work
+covers the exact and optimal least-squared-error encoder/decoder
+([dpcm.py](dpcm.py)), the builder's `--dpcm` modes and per-sample report
+([image.py](image.py), [build.py](build.py)), the directory flag in
+[host.md](spec/host.md), fetch-side Z80 DPCM decoding and supporting
+size/cycle optimisations in [opensmps.asm](driver/opensmps.asm) (r7),
+and the DPCM unit, trace and stress tests.
+
 ## What goes into a build
 
 - The 68000 front end, font and note icons come from this repository.
