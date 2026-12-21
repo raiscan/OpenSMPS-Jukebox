@@ -13,6 +13,7 @@ from standalone.image import cartridge
 from standalone.package import Sample, Song, read_native
 from standalone.spec.oracle import SongBundle, SpecOracle, build_synthetic_stimuli
 from standalone.music import prepare
+from standalone.tests.compare_r6 import bwt, make_extra_ef_project
 from standalone.tests.conformance import Chips, PSG, check_pcm, period, reference
 from standalone.tests.patch_changes import chord_project
 from standalone.tests.pcm import timing, window_error
@@ -254,6 +255,17 @@ class TraceTests(unittest.TestCase):
             for i in range(2):
                 chips.addresses[i] += 32768
             self.assertGreater(check_pcm(song, layout, chips, hits, True, 6), 0)
+
+    def test_compare_r6_helpers(self):
+        self.assertEqual(bwt([("a", 10, 8), ("b", 10, 10), ("c", 10, 15)]), (1, 1, 1, (5, "c", 10, 15)))
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch) / "ef.smps.json"
+            path.write_text(json.dumps(make_extra_ef_project(124)), encoding="utf-8")
+            song = read_native(path)
+            self.assertEqual(song.voice_count, 128)
+            keys, _, _, drums, _ = reference(song, prepare(song), 25)
+            self.assertEqual(len(keys), 120)
+            self.assertEqual(len(drums), 24)
 
 
 if __name__ == "__main__":
