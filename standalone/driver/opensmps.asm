@@ -212,7 +212,7 @@ _ram		set	_ram+size
 	rvar	FadeTimer,1
 	rvar	HdrDiv,1
 	; Leave >= 50 bytes for the stack (static worst-case call+IRQ depth is
-	; 32 bytes during a fade/FF 06 voice upload; measured fade peak is 30 bytes).
+	; 28 bytes during a fade/FF 06 voice upload; measured fade peak is 22 bytes).
 QFRAME_SIZE	equ	14	; cached quarter-frame counts for fast rates (01h..0Eh)
 	rvar	QuarterFrameBytes,QFRAME_SIZE
 	if (QuarterFrameBytes>>8) <> ((_ram-1)>>8)
@@ -1196,14 +1196,18 @@ UploadVoice:
 	loadTL	3,12
 	ret
 FMUploadLevels:
-	push	hl
-	ld	a,TR_TL
-	call	IxOffset
-	ex	de,hl
-	pop	hl
-	ld	bc,4
-	ldir
-	jp	FMWriteTLs
+	ld	a,(hl)
+	inc	hl
+	ld	(ix+TR_TL+0),a
+	ld	a,(hl)
+	inc	hl
+	ld	(ix+TR_TL+1),a
+	ld	a,(hl)
+	inc	hl
+	ld	(ix+TR_TL+2),a
+	ld	a,(hl)
+	ld	(ix+TR_TL+3),a
+	jp	FMWriteTLsDirect
 
 	; In the loop above the return, compare, taken branch and next
 	; call give 61 clocks from data to address. Allow another 33 to
@@ -1262,6 +1266,7 @@ FMWriteTLs:
 	rst	PcmSlot
 	bit	F_VOICE,(ix+TR_FLAGS)
 	ret	z
+FMWriteTLsDirect:
 	push	hl
 	push	de
 	push	bc
@@ -1281,78 +1286,40 @@ FMWriteTLs:
 .nofade:
 	ld	a,(ix+TR_FVENV)
 	or	a
-	jp	nz,FMLevelEnvelope
-	ld	a,b
-	or	a
-	jp	nz,FMLevelFade
-	ld	e,(ix+TR_PORT)
-	ld	d,YM_A0>>8
-	ld	bc,YM_ST
+	jr	z,.nofv
+	ld	e,(ix+TR_FVMASK)
+.nofv:	ld	l,(ix+TR_PORT)
+	ld	h,YM_A0>>8
 	ld	a,(ix+TR_CHOFF)
 	or	40h
-	ld	l,a
-	call	DirectTL
-	jp	LevelDone
-DirectTL:
-	ld	h,(ix+TR_VOL)
+	ld	c,a
 	ld	a,(ix+TR_TL+0)
-	call	FastOneTL
-	ld	a,l
+	call	FMOutOneTL
+	ld	a,c
 	add	a,8
-	ld	l,a
+	ld	c,a
 	ld	a,(ix+TR_TL+1)
-	call	FastOneTL
+	call	FMOutOneTL
 	rst	PcmSlot
-	ld	a,l
+	ld	a,c
 	sub	4
-	ld	l,a
+	ld	c,a
 	ld	a,(ix+TR_TL+2)
-	call	FastOneTL
-	ld	a,l
+	call	FMOutOneTL
+	ld	a,c
 	add	a,8
-	ld	l,a
+	ld	c,a
 	ld	a,(ix+TR_TL+3)
-FastOneTL:
-	or	a
-	jp	p,.fixed
-	add	a,h
-	and	7Fh
-.fixed:	ex	af,af'
-.busy:	ld	a,(bc)
-	rlca
-	jr	c,.busy
-	ld	a,l
-	ld	(de),a
-	inc	e
-	nop
-	ex	af,af'
-	ld	(de),a
-	dec	e
-	ret
-FMLevelEnvelope:
-	ld	e,(ix+TR_FVMASK)
-FMLevelFade:
-	ld	a,(ix+TR_TL+0)
-	ld	c,40h
 	call	FMOutOneTL
-	ld	a,(ix+TR_TL+1)
-	ld	c,48h
-	call	FMOutOneTL
-	rst	PcmSlot
-	ld	a,(ix+TR_TL+2)
-	ld	c,44h
-	call	FMOutOneTL
-	ld	a,(ix+TR_TL+3)
-	ld	c,4Ch
-	call	FMOutOneTL
-LevelDone:
 	pop	bc
 	pop	de
 	pop	hl
 	ret
 
-; A = raw TL, C = regnum (40h/48h/44h/4Ch), B = FadeLevel, D = carrier mask, E = FV mask.
-; Rotates D and E right by one bit per slot.
+; A = raw TL, C = 40h+ch+offset, B = FadeLevel, D = carrier mask, E = FV mask,
+; HL = YM_A0/YM_A2. Rotates D and E right by one bit per slot.
+; Minimum data-to-data interval across calls (even at W=0 or after PcmSlot)
+; is 143 clocks (>= 90 T YM busy; >= 124 T data-to-addr; 19 T addr-to-data).
 FMOutOneTL:
 	rrc	e
 	bit	7,a
@@ -1366,12 +1333,13 @@ FMOutOneTL:
 	add	a,b
 	jp	p,.write
 	ld	a,7Fh
-.write:	ld	l,c
-	ld	c,a
-	ld	a,l
-	push	de
-	call	WriteTrackFMReg
-	pop	de
+.write:	ex	af,af'
+	ld	(hl),c
+	inc	l
+	nop
+	ex	af,af'
+	ld	(hl),a
+	dec	l
 	ret
 
 ; FF 06 envelope step on a sustained FM note.
@@ -1517,8 +1485,6 @@ PSGExpire:
 	ld	a,(ix+TR_FLAGS)
 	and	(1<<F_REST)|(1<<F_VCACHE)|(1<<F_FCACHE)
 	xor	(1<<F_VCACHE)|(1<<F_FCACHE)
-	ld	hl,FadeLevel
-	or	(hl)
 	jp	nz,.miss
 	ld	e,(ix+TR_PTR)
 	ld	d,(ix+TR_PTR+1)
@@ -3344,19 +3310,19 @@ InitClock:
 	ld	(WaitFirst+1),a
 	ld	(WaitLast+1),a
 	ld	hl,PcmMap
-	ld	(MapDispatch+1),hl
 	dec	a
 	cp	PAIR_RATES
 	inc	a
-	jr	c,.clock
+	jr	c,.pcm_map
 	ld	hl,SlowFill
 	ld	(SlowLoop+1),hl
 	ld	hl,DacBreak
 	ld	(SlowExit+1),hl
+	ld	hl,PcmSlowMap
+.pcm_map:
+	ld	(MapDispatch+1),hl
 	jr	.clock
 .dpcm:	ld	(DpcmLate+1),de
-	ld	hl,DpcmMap
-	ld	(MapDispatch+1),hl
 	ld	hl,(DacPtr)
 	ld	bc,(DacLeft)
 	add	hl,bc
@@ -3369,6 +3335,8 @@ InitClock:
 	ld	(SlowLoop+1),hl
 	ld	hl,DpcmBreak
 	ld	(SlowExit+1),hl
+	ld	hl,DpcmSlowMap
+	ld	(MapDispatch+1),hl
 	jr	.clock
 .dpcm_fast:
 	dec	hl
@@ -3379,6 +3347,8 @@ InitClock:
 	ld	(DpcmEndHi+1),a
 	ld	a,l
 	ld	(DpcmEndLo+1),a
+	ld	hl,DpcmMap
+	ld	(MapDispatch+1),hl
 	ld	a,c
 	ld	hl,0418h		; jr $+6 for rate 1 (skip djnz + ld b)
 	cp	1
@@ -3388,16 +3358,22 @@ InitClock:
 	dec	h
 .dw1:	ld	(DpcmWait1),hl
 	cp	4
-	jr	c,.dw2jr
-	dec	h
-	dec	h			; ld b, rate-3 for rates 4..26 (L is already 06h)
+	jr	c,.dw2_1to3
 	ld	a,DpcmFull-DpcmFullBranch-2
+	ld	(DpcmFullBranch+1),a
+	ld	a,c
+	cp	5
+	jr	c,.dw2_4
+	dec	h
+	dec	h
+	dec	h			; ld b, rate-4 for rates 5..26 (L is already 06h)
 	jr	.dw2set
-.dw2jr:	ld	hl,0418h		; jr $+6 for rates 1..3 (Half 2 has +37 T loop/decode overhead)
+.dw2_1to3:
 	ld	a,DpcmFullShort-DpcmFullBranch-2
+	ld	(DpcmFullBranch+1),a
+.dw2_4:	ld	hl,0418h		; jr $+6 for rates 1..4 (Half 2 has +49 T loop/decode overhead)
 .dw2set:
 	ld	(DpcmWait2),hl
-	ld	(DpcmFullBranch+1),a
 	ld	a,c
 .clock:	exx
 	ld	bc,PCM_CACHE
@@ -3408,9 +3384,9 @@ InitClock:
 	cp	PAIR_RATES+1
 	jr	nc,.mid_slow
 	call	ClockLookup
-	; Setup + first fetch/decode to Sample 0 takes ~1.30 (PCM) / ~1.50 (DPCM)
-	; scanlines, so Sample 0 lands near VCOUNT + 1.80..2.00 on average.
-	ld	hl,01C0h		; H=+1, L=192 (V+1.75)
+	; Setup + first fetch/decode to Sample 0 takes ~1.04 (PCM) / ~1.24 (DPCM)
+	; scanlines, so Sample 0 lands near VCOUNT + 1.54..1.74 on average.
+	ld	h,1			; H = VCOUNT + 1, L = 128 (V+1.50)
 	jr	.vsnap
 .mid_slow:
 	call	ClockLookup
@@ -3419,12 +3395,13 @@ InitClock:
 	; SlowFill/DpcmSlowFill before entering SlowPoll. Setting H = VCOUNT + 3
 	; lets SlowPoll phase-lock Sample 0 to the scanline edge like every
 	; subsequent sample, eliminating rate-band phase drift for both formats.
-	ld	hl,0380h		; H=+3, L=128 (V+3.50)
+	ld	h,3			; H = VCOUNT + 3, L = 128 (V+3.50)
 .vsnap:
 	ld	a,(VCOUNT)
 	ld	(PcmLast+1),a
 	add	a,h
 	ld	h,a
+	ld	l,128
 	exx
 	ret
 .slow:
@@ -3499,11 +3476,9 @@ MapStream:
 	ld	a,2Ah
 	ld	(YM_A0),a
 	ld	a,(TicksDone)
-	ld	(TailTickCmp+1),a
-	ld	(SlowTickCmp+1),a
 	ld	d,a
 MapDispatch:
-	jp	PcmMap			; InitClock patches to PcmMap or DpcmMap
+	jp	PcmMap			; InitClock patches to PcmMap/PcmSlowMap/DpcmMap/DpcmSlowMap
 PcmMap:
 	ld	hl,(DacPtr)
 	ld	bc,(DacLeft)
@@ -3511,14 +3486,9 @@ PcmMap:
 	ld	(DacTickCmp+1),a
 	ld	a,(ST_TICKS)
 	cp	d
-	jr	z,.synced
+	jr	z,DacCheck
 	ld	a,DacBreak-DacTickCmp-2
 	ld	(DacTickCmp+1),a
-.synced:
-	ld	a,(DacRate)
-	dec	a
-	cp	PAIR_RATES
-	jp	nc,SlowEntry
 	jr	DacCheck
 
 ; Send a pair per pass. CatchUp can extend that pair to four.
@@ -3594,6 +3564,8 @@ DacCheck:
 	fetchPcm
 ; The last one or two fetches are complete. Finish without touching ROM.
 DacDrain:
+	ld	a,(TicksDone)
+	ld	(TailTickCmp+1),a
 	ld	hl,PcmBurst
 	ld	(PcmRepeat+1),hl
 DacDrainLoop:
@@ -3667,6 +3639,10 @@ DacBreakSaved:
 ; Beyond PAIR_RATES a variable wait makes corrections expensive.
 ; Poll for each deadline instead, yielding immediately at a V-blank.
 ; DJNZ bounds each wait even if the counter is latched by the host.
+PcmSlowMap:
+	ld	(SlowTickCmp+1),a
+	ld	hl,(DacPtr)
+	ld	bc,(DacLeft)
 SlowEntry:
 	ld	a,(PcmLast+1)
 	ld	(SlowLast+1),a
@@ -3737,10 +3713,6 @@ DpcmMap:
 	ld	d,PCM_CACHE>>8
 	ld	a,(DacAcc)
 	ex	af,af'
-	ld	a,(DacRate)
-	dec	a
-	cp	PAIR_RATES
-	jr	nc,DpcmSlowEntry
 	ld	hl,(DacLeft)
 	ld	a,h
 	or	a
@@ -3751,6 +3723,12 @@ DpcmMap:
 .big:	ld	h,DPCM_HI>>8
 	jr	DpcmLoop
 
+DpcmSlowMap:
+	ld	(SlowTickCmp+1),a
+	ld	bc,(DacPtr)
+	ld	d,PCM_CACHE>>8
+	ld	a,(DacAcc)
+	ex	af,af'
 DpcmSlowEntry:
 	ld	a,(PcmLast+1)
 	ld	(SlowLast+1),a
@@ -3786,11 +3764,11 @@ DpcmBreak:
 	jp	DacBreakSaved
 
 DpcmFull:
-	ld	l,3			; 50 T pad when full at rates 4..26
+	ld	l,2			; 34 T pad when full at rates 4..26 (matches Half 2's +13 T margin)
 .pad:	dec	l
 	jr	nz,.pad
 DpcmFullShort:
-	jr	DpcmSecond		; rates 1..3 land here (101 T >= 90 T YM busy)
+	jr	DpcmSecond		; rates 1..3 land here (94 T at rate 01, >= 90 T YM busy)
 DpcmLoop:
 	decodeDpcm			; 69 + W clocks for 2 decoded samples
 	exx
@@ -3805,7 +3783,7 @@ DpcmWait1:
 	sub	e
 	cp	DPCM_GAP		; keep <= 253 queued (matching PCM_COUNT)
 DpcmFullBranch:
-	jr	c,DpcmFull		; InitClock patches target to DpcmSecond for rates 1..3
+	jr	c,DpcmFull		; InitClock patches target to DpcmFullShort for rates 1..3
 	decodeDpcm
 DpcmSecond:
 	exx
@@ -3828,7 +3806,7 @@ DpcmEarly:
 	nop
 	nop
 DpcmWait2:
-	ld	b,1			; InitClock patches to jr $+6 (r=1) or ld b,r-1 (r>=2)
+	ld	b,1			; InitClock patches to jr $+6 (r<=4) or ld b,r-4 (r>=5)
 	djnz	$
 	ld	b,PCM_CACHE>>8
 DpcmFast:
