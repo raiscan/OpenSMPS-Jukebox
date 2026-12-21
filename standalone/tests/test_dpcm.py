@@ -426,6 +426,30 @@ class DpcmZ80TraceTests(unittest.TestCase):
                             writes_by_mode[mode] = chips.psg.writes
                         self.assertEqual(writes_by_mode["off"], writes_by_mode["all"])
 
+    def test_z80_dpcm_bank_end_under_chords(self):
+        # Two distinct 16 KiB DPCM blobs share one 32 KiB bank so the second
+        # ends on FFFFh (DacEnd == 0000h). Play the second at rate 0Ah under
+        # five changing FM patches so DpcmLong, DpcmCatchUp and DpcmTail's
+        # DpcmSecond drain guard are all exercised at the bank boundary.
+        filler = bytes((i * 19 ^ i >> 3) & 255 for i in range(PAGE))
+        target = bytes((i * 29 ^ i >> 2 ^ 0x55) & 255 for i in range(PAGE))
+        path = self.work / "dpcm-bank-end.smps.json"
+        path.write_text(json.dumps(chord_project(5, 6, 30, tone=(target, 0x0A))), encoding="utf-8")
+        base = read_native(path)
+        s1 = replace(base, name="filler", samples={0x81: Sample(filler, 0x0A)})
+        s2 = replace(base, name="bank-end", samples={0x81: Sample(target, 0x0A)})
+        enc = encode_samples([s1, s2], "all")
+        locs, _ = sample_banks([s1, s2], dpcm="all", encoded=enc)
+        bank, off = locs[target]
+        self.assertEqual(off, PAGE // 2)  # ends on FFFFh
+        rom = self.work / "dpcm-bank-end.bin"
+        rom.write_bytes(cartridge(self.front, self.driver, [s1, s2], autoplay=0, dpcm="all", encoded=enc))
+        expected = decode(enc[target].data)
+        start = bank * PAGE + off
+        chips, _, _ = simulate(self.trace, rom, 2, 165, True)
+        self.assertEqual(bytes(chips.dac), expected)
+        self.assertEqual(list(chips.addresses), [start + (i >> 1) for i in range(len(expected))])
+
     def test_fade_sweep_accepts_a_rest_just_before_completion(self):
         # Chord 17 covers updates 204-215, so the song rests right before a
         # fade from frame 1 completes at frame 216. That silence is the

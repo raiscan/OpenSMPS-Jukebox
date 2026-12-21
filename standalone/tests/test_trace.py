@@ -13,7 +13,7 @@ from standalone.image import cartridge
 from standalone.package import Sample, Song, read_native
 from standalone.spec.oracle import SongBundle, SpecOracle, build_synthetic_stimuli
 from standalone.music import prepare
-from standalone.tests.compare_r6 import bwt, make_extra_ef_project
+from standalone.tests.compare_r6 import assemble_rev, bwt, make_extra_ef_project
 from standalone.tests.conformance import Chips, PSG, check_pcm, period, reference
 from standalone.tests.patch_changes import chord_project
 from standalone.tests.pcm import timing, window_error
@@ -266,6 +266,7 @@ class TraceTests(unittest.TestCase):
             keys, _, _, drums, _ = reference(song, prepare(song), 25)
             self.assertEqual(len(keys), 120)
             self.assertEqual(len(drums), 24)
+            self.assertEqual(len(assemble_rev("ea65e4b", Path(scratch))), 8192)
 
 
 if __name__ == "__main__":
