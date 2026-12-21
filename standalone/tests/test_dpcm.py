@@ -7,11 +7,13 @@ import json
 from math import isinf
 import os
 from pathlib import Path
+import re
 from struct import pack, unpack_from
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from standalone.assemble import assemble
+from standalone.assemble import assemble, tools_dir
 from standalone.build import format_sample_report
 from standalone.dpcm import STEPS, choose_encoding, decode, encode_dpcm, encode_exact, snr_db
 from standalone.driver.tools.smpsbuild import Song as Bank, header
@@ -429,8 +431,8 @@ class DpcmZ80TraceTests(unittest.TestCase):
     def test_z80_dpcm_bank_end_under_chords(self):
         # Two distinct 16 KiB DPCM blobs share one 32 KiB bank so the second
         # ends on FFFFh (DacEnd == 0000h). Play the second at rate 0Ah under
-        # five changing FM patches so DpcmLong, DpcmCatchUp and DpcmTail's
-        # DpcmSecond drain guard are all exercised at the bank boundary.
+        # five changing FM patches so DpcmLong and DpcmCatchUp are exercised
+        # at the bank boundary.
         filler = bytes((i * 19 ^ i >> 3) & 255 for i in range(PAGE))
         target = bytes((i * 29 ^ i >> 2 ^ 0x55) & 255 for i in range(PAGE))
         path = self.work / "dpcm-bank-end.smps.json"
@@ -447,6 +449,79 @@ class DpcmZ80TraceTests(unittest.TestCase):
         expected = decode(enc[target].data)
         start = bank * PAGE + off
         chips, _, _ = simulate(self.trace, rom, 2, 165, True)
+        self.assertEqual(bytes(chips.dac), expected)
+        self.assertEqual(list(chips.addresses), [start + (i >> 1) for i in range(len(expected))])
+
+    def test_z80_dpcm_bank_end_drain_guard_taken(self):
+        # A 256-ROM-byte (512-sample) DPCM sample ending on FFFFh under five
+        # changing FM patches reaches DpcmTail with a full ring and actually
+        # takes the DpcmTailGuard -> DpcmSecond branch, decoding cleanly while
+        # keeping YM writes >= 90 T apart.
+        root = Path(__file__).resolve().parents[1]
+        lst_path = self.work / "guard.lst"
+        p_path = self.work / "guard.p"
+        subprocess.run(
+            [tools_dir() / "asl", "-cpu", "z80", "-q", "-U", "-gnuerrors", "-L",
+             "-olist", str(lst_path), "-o", str(p_path), str(root / "driver/opensmps.asm")],
+            check=True,
+        )
+        lst = lst_path.read_text(encoding="utf-8", errors="replace")
+        guard_pc = int(re.search(r"\bDpcmTailGuard\s+:\s+([0-9A-Fa-f]+)\s+C\b", lst).group(1), 16)
+        second_pc = int(re.search(r"\bDpcmSecond\s+:\s+([0-9A-Fa-f]+)\s+C\b", lst).group(1), 16)
+
+        src = (root / "tests/chip_trace.c").read_text(encoding="utf-8")
+        inst = src.replace(
+            "z80_t cpu;",
+            "z80_t cpu; uint16_t prev_m1 = 0; unsigned guard_taken = 0;",
+        ).replace(
+            "pins = z80_tick(&cpu, pins);",
+            f"pins = z80_tick(&cpu, pins);\n"
+            f"if ((pins & (Z80_M1 | Z80_MREQ | Z80_RD)) == (Z80_M1 | Z80_MREQ | Z80_RD)) {{\n"
+            f"    uint16_t cur_m1 = Z80_GET_ADDR(pins);\n"
+            f"    if (cur_m1 != prev_m1) {{\n"
+            f"        if (prev_m1 == 0x{guard_pc:04X} && cur_m1 == 0x{second_pc:04X}) ++guard_taken;\n"
+            f"        prev_m1 = cur_m1;\n"
+            f"    }}\n"
+            f"}}",
+        ).replace(
+            'fprintf(stderr, "%d/%d interrupts',
+            'fprintf(stderr, "GUARD_TAKEN=%u ", guard_taken); fprintf(stderr, "%d/%d interrupts',
+        )
+        c_path = self.work / "guard_trace.c"
+        exe_path = self.work / "guard_trace"
+        c_path.write_text(inst, encoding="utf-8")
+        subprocess.run(
+            ["cc", "-O2", f"-I{_chips_dir()}", str(c_path), "-o", str(exe_path)],
+            check=True,
+        )
+
+        # Pack 16384 + 16128 + 256 = 32768 DPCM bytes into one bank so target ends on FFFFh.
+        fill1 = bytes((i * 19 ^ i >> 3) & 255 for i in range(PAGE))
+        fill2 = bytes((i * 23 ^ i >> 2 ^ 0xA5) & 255 for i in range(PAGE - 512))
+        target = bytes((i * 29 ^ i >> 1 ^ 0x55) & 255 for i in range(512))
+        path = self.work / "dpcm-guard.smps.json"
+        path.write_text(json.dumps(chord_project(5, 6, 16, tone=(target, 0x0A))), encoding="utf-8")
+        base = read_native(path)
+        s1 = replace(base, name="fill1", samples={0x81: Sample(fill1, 0x0A)})
+        s2 = replace(base, name="fill2", samples={0x81: Sample(fill2, 0x0A)})
+        s3 = replace(base, name="guard-256", samples={0x81: Sample(target, 0x0A)})
+        enc = encode_samples([s1, s2, s3], "all")
+        locs, _ = sample_banks([s1, s2, s3], dpcm="all", encoded=enc)
+        bank, off = locs[target]
+        self.assertEqual(off, PAGE - 256)  # 7F00h..7FFFh -> FFFFh
+        rom = self.work / "dpcm-guard.bin"
+        rom.write_bytes(cartridge(self.front, self.driver, [s1, s2, s3],
+                                  autoplay=0, dpcm="all", encoded=enc))
+        expected = decode(enc[target].data)
+        start = bank * PAGE + off
+        proc = subprocess.run(
+            [str(exe_path), str(rom), "3", "20", "1"],
+            capture_output=True, text=True, check=True,
+        )
+        m = re.search(r"GUARD_TAKEN=(\d+)", proc.stderr)
+        self.assertIsNotNone(m, proc.stderr)
+        self.assertGreater(int(m.group(1)), 0, "Expected DpcmTailGuard -> DpcmSecond branch to be taken")
+        chips, _, _ = simulate(self.trace, rom, 3, 20, True)
         self.assertEqual(bytes(chips.dac), expected)
         self.assertEqual(list(chips.addresses), [start + (i >> 1) for i in range(len(expected))])
 
