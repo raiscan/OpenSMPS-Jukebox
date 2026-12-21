@@ -13,7 +13,8 @@ import tempfile
 
 from ..assemble import assemble
 from ..build import load
-from ..image import cartridge, sample_banks, DRIVER, MANIFEST, MAX_SIZE, PAGE
+from ..dpcm import decode as dpcm_decode, encode_dpcm
+from ..image import cartridge, encode_samples, sample_banks, DRIVER, MANIFEST, MAX_SIZE, PAGE
 from ..music import prepare
 from ..spec.oracle import OP_REG_OFFSETS, PATCH_REGISTERS, SongBundle, SpecOracle
 
@@ -185,7 +186,12 @@ def differences(label, expected, actual):
 
 def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_skips=False):
     """Check hit positions and bytes independently of pauses to sequence notes."""
-    pcm = {(bank - 1) * PAGE + offset: raw for raw, (bank, offset) in locations.items()}
+    samples = {}
+    for raw, (bank, offset) in locations.items():
+        is_dpcm = offset < PAGE
+        start = bank * PAGE + (offset if is_dpcm else offset - PAGE)
+        decoded = dpcm_decode(encode_dpcm(raw)) if is_dpcm else raw
+        samples[start] = (decoded, is_dpcm)
     expected, observed = [], []
     rates = {}
     for hit in drums:
@@ -196,7 +202,7 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
             continue
         sample = song.samples[hit["note"]]
         bank, offset = locations[sample.pcm]
-        start = (bank - 1) * PAGE + offset
+        start = bank * PAGE + (offset if offset < PAGE else offset - PAGE)
         expected.append((f, start))
         rates[f, start] = sample.rate or 256
 
@@ -205,20 +211,36 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
     durations, longest = [], []
     skipped = 0
     start = None
+    is_dpcm = False
+    expected_bytes = b""
+    last = -1
     starts = []
     for i, addr in enumerate(chips.addresses):
-        if addr in pcm:
+        # For DPCM, nibble 0 and nibble 1 of ROM byte 0 both have addr == start.
+        continuing_byte0 = (start == addr and is_dpcm and last == 0)
+        if addr in samples and not continuing_byte0:
             start = addr
+            expected_bytes, is_dpcm = samples[start]
             first = i
             last = -1
             event = chips.times[i] // period(pal), addr
             observed.append(event)
             starts.append(chips.times[i])
             longest.append(0)
-        if start is None or not 0 <= addr - start < len(pcm[start]):
+        if start is None:
             raise AssertionError(f"DAC read outside a sample at 0x{addr:06X}")
-        pos = addr - start
-        if pos <= last or chips.dac[i] != pcm[start][pos]:
+        rom_len = len(expected_bytes) // 2 if is_dpcm else len(expected_bytes)
+        if not 0 <= addr - start < rom_len:
+            raise AssertionError(f"DAC read outside a sample at 0x{addr:06X}")
+        if is_dpcm:
+            byte_idx = addr - start
+            if last >= 0 and byte_idx == (last >> 1) and (last & 1) == 0:
+                pos = last + 1
+            else:
+                pos = byte_idx * 2
+        else:
+            pos = addr - start
+        if pos <= last or chips.dac[i] != expected_bytes[pos]:
             raise AssertionError(f"Incorrect PCM byte or position at 0x{addr:06X}")
         if pos != last + 1:
             if not allow_skips:
@@ -227,7 +249,7 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
         if pos:
             longest[-1] = max(longest[-1], chips.times[i] - chips.times[i-1])
         last = pos
-        if pos and pos + 1 == len(pcm[start]) and event in rates:
+        if pos and pos + 1 == len(expected_bytes) and event in rates:
             elapsed = chips.times[i] - chips.times[first]
             nominal = pos * (297 + 26 * (rates[event] - 1)) / 2
             durations.append(elapsed / nominal)
@@ -308,6 +330,8 @@ def main():
     parser.add_argument("--fade-sweep", action="store_true",
                         help="Also fade from frames 1 to 12 in turn and compare attack timing")
     parser.add_argument("--passes", type=int, default=2, help="Loop passes to score and check")
+    parser.add_argument("--dpcm", choices=("exact", "all", "off"), default=None,
+                        help="Sample storage mode (defaults to exact, or off with --play-rom/--baseline-driver)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--compare", type=Path, help="Require this exact cartridge (built with --autoplay 1)")
     source.add_argument("--play-rom", type=Path,
@@ -320,6 +344,8 @@ def main():
     paths = args.songs or sorted((tests / "fixtures").glob("*.smps.json"))
     songs = [load(path, args.deck) for path in paths]
     driver = args.baseline_driver.read_bytes() if args.baseline_driver else assemble()
+    dpcm_mode = args.dpcm or ("off" if (args.play_rom or args.baseline_driver) else "exact")
+    encoded = encode_samples(songs, dpcm_mode)
     if args.play_rom:
         # Deck builds its own note view and compacts imported music. Compare
         # what the Z80 plays, without substituting the Python packer's bytes.
@@ -331,10 +357,11 @@ def main():
         if binary[MANIFEST:MANIFEST + 6] != b"OSDJ\x00\x03" or unpack_from(">H", binary, MANIFEST+6)[0] != len(songs):
             parser.error("Expected a v3 cartridge with one entry per song")
     else:
-        binary = cartridge(assemble(False), driver, songs, autoplay=0, passes=args.passes)
+        binary = cartridge(assemble(False), driver, songs, autoplay=0, passes=args.passes,
+                           dpcm=dpcm_mode, encoded=encoded)
     if args.compare and args.compare.read_bytes() != binary:
         raise SystemExit("Cartridge differs. Check the songs, order, --passes and build revision.")
-    locations, _ = sample_banks(songs)
+    locations, _ = sample_banks(songs, dpcm=dpcm_mode, encoded=encoded)
     with tempfile.TemporaryDirectory(prefix="opensmps-trace-") as tmp:
         scratch = Path(tmp)
         rom = scratch / "test.bin"

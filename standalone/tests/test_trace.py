@@ -64,7 +64,11 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(original[10], Case("spacing-1", 5, 1, 24))
         with TemporaryDirectory() as scratch:
             path = Path(scratch) / "probe.smps.json"
-            for case in [original[10], *extended[18:]]:
+            drum_variants = [c for c in extended[18:] if not c.tone]
+            tone_variants = [c for c in extended[18:] if c.tone]
+            self.assertEqual([c.name for c in tone_variants], ["dpcm-tone-steady", "dpcm-tone-chords"])
+            self.assertTrue(all(c.dpcm for c in tone_variants))
+            for case in [original[10], *drum_variants]:
                 with self.subTest(name=case.name):
                     path.write_text(json.dumps(case.make()), encoding="utf-8")
                     song = read_native(path)
@@ -73,14 +77,12 @@ class TraceTests(unittest.TestCase):
                     self.assertEqual(resets, [(i, 7) for i in range(24)])
                     self.assertEqual([e["note"] for e in drums], [129, 130] * 12)
                     self.assertEqual(song.samples[130].rate == 1,
-                                     case.name in ("fast-snare", "combined"))
-                    moving = case.name in ("moving-psg", "combined")
+                                     case.fast_snare)
                     for voice in (0, 1, 3):
-                        self.assertEqual(psg[0][voice] != psg[1][voice], moving)
+                        self.assertEqual(psg[0][voice] != psg[1][voice], case.moving_psg)
                     attacks = [bytes.fromhex(keys[i, 0][3])[5:9] for i in range(24)]
                     self.assertEqual({x[:3] for x in attacks}, {b"\x1f" * 3})
-                    self.assertEqual(len(set(attacks)), 4 if case.name in
-                                     ("vary-attack", "combined") else 1)
+                    self.assertEqual(len(set(attacks)), 4 if case.vary_attack else 1)
 
     def test_strict_sweep_finishes_before_reporting_a_failed_case(self):
         rows = [dict(name="busy", region="PAL", matched=False),

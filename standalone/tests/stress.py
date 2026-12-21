@@ -15,7 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from ..assemble import assemble
-from ..image import cartridge, sample_banks
+from ..image import cartridge, encode_samples, sample_banks
 from ..package import read_native
 from .conformance import build_trace, check
 from .patch_changes import chord_project
@@ -40,6 +40,7 @@ class Case:
     moving_psg: bool = False
     vary_attack: bool = False
     fast_snare: bool = False
+    dpcm: bool = False
 
     def make(self):
         music = chord_project(self.changes, self.ticks, self.chords, self.extra,
@@ -67,6 +68,14 @@ def cases(variants=False):
         yield Case("vary-attack", 5, 1, 24, vary_attack=True)
         yield Case("fast-snare", 5, 1, 24, fast_snare=True)
         yield Case("combined", 5, 1, 24, moving_psg=True, vary_attack=True, fast_snare=True)
+        # 4-bit DPCM variants of the busiest drum and tone cases.
+        yield Case("dpcm-spacing-1", 5, 1, 24, dpcm=True)
+        yield Case("dpcm-moving-psg", 5, 1, 24, moving_psg=True, dpcm=True)
+        yield Case("dpcm-vary-attack", 5, 1, 24, vary_attack=True, dpcm=True)
+        yield Case("dpcm-fast-snare", 5, 1, 24, fast_snare=True, dpcm=True)
+        yield Case("dpcm-combined", 5, 1, 24, moving_psg=True, vary_attack=True, fast_snare=True, dpcm=True)
+        yield Case("dpcm-tone-steady", 0, 90, 2, tone=True, dpcm=True)
+        yield Case("dpcm-tone-chords", 5, 6, 16, tone=True, dpcm=True)
 
 
 def measure(case, events, pal):
@@ -112,11 +121,12 @@ def measure(case, events, pal):
         row.update(fm_frame_misses=misses, fm1_drift=round(offsets[-1], 3),
                    peak_abs_drift=round(max(map(abs, offsets)), 3),
                    worst_chord_span=round(max(spread), 3))
-    if case.tone and len(dac) >= len(sine()[0]):
+    tone_len = len(sine()[0]) + (1 if case.dpcm else 0)
+    if case.tone and len(dac) >= tone_len:
         gaps = [b-a for a, b in zip(dac, dac[1:])]
         row.update(tone_median_t=round(median(gaps) / 15, 1),
                    tone_max_t=round(max(gaps) / 15, 1),
-                   tone_duration=round((dac[-1] - dac[0]) / (15 * 291.5 * (len(sine()[0]) - 1)), 4))
+                   tone_duration=round((dac[-1] - dac[0]) / (15 * 291.5 * (tone_len - 1)), 4))
     return row
 
 
@@ -130,8 +140,10 @@ def sweep(chips, variants=False, rom_wait=None):
         for case in cases(variants):
             project.write_text(json.dumps(case.make()), encoding="utf-8")
             song = read_native(project)
-            rom.write_bytes(cartridge(front, driver, [song], autoplay=0))
-            locations, _ = sample_banks([song])
+            dpcm_mode = "all" if case.dpcm else "off"
+            encoded = encode_samples([song], dpcm_mode)
+            rom.write_bytes(cartridge(front, driver, [song], autoplay=0, dpcm=dpcm_mode, encoded=encoded))
+            locations, _ = sample_banks([song], dpcm=dpcm_mode, encoded=encoded)
             for pal in (False, True):
                 row = dict(name=case.name, region="PAL" if pal else "NTSC")
                 if rom_wait is not None:

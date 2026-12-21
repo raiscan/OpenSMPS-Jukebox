@@ -116,8 +116,13 @@ Only hits reaching their final byte count towards the median duration.
 
 ```sh
 python3 -m standalone.tests.pcm --chips "$CHIPS"
-python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates
+python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates --dpcm off
+python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates --dpcm all
 ```
+
+Pass `--dpcm off` for pure 8-bit PCM or `--dpcm all` for 4-bit DPCM (including
+two 16 KiB DPCM samples sharing a 32 KiB bank so the second finishes on `FFFFh`).
+The default `--dpcm exact` uses DPCM only for lossless even-length samples.
 
 This sends known data through the short tail paths, the lookahead threshold,
 the 256-byte wrap and the last byte of a full bank. The quick run uses
@@ -189,7 +194,8 @@ done
 Run the same load with progressively more patch changes, less time between
 chords, more commands per note, or one sustained PCM tone under the chords.
 Each line of the sweep describes a separate song in one region. The
-default set has 18 songs. Add `--variants` to include four more and
+default set has 18 songs. Add `--variants` to include four PCM variations
+plus seven 4-bit DPCM variations (drum and tone cases), and
 `--require-match` to exit with a failure after reporting all the results
 if any timing or playback check fails.
 
