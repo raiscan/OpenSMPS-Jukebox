@@ -185,7 +185,6 @@ _ram		set	_ram+size
 
 	rvar	Tracks,NUM_TRACKS*TR_SIZE
 	rvar	SongBase,2	; song header address
-	rvar	VoiceTbl,2	; voice table address, 0 = none
 	rvar	PsgEnvDir,2
 	rvar	ModEnvDir,2
 	rvar	DacDir,2
@@ -212,13 +211,8 @@ _ram		set	_ram+size
 	rvar	FadeLevel,1
 	rvar	FadeTimer,1
 	rvar	HdrDiv,1
-	; Leave >= 50 bytes for the stack (measured peak call+IRQ depth including fade is 30 bytes).
-	; VoiceIndex is read with one 8-bit index, so all its words must be on the same page.
-VOICE_INDEX_SIZE equ	6
-	rvar	VoiceIndex,2*VOICE_INDEX_SIZE
-	if (VoiceIndex>>8) <> ((_ram-1)>>8)
-	error "voice index crosses a page"
-	endif
+	; Leave >= 50 bytes for the stack (static worst-case call+IRQ depth is
+	; 32 bytes during a fade/FF 06 voice upload; measured fade peak is 30 bytes).
 QFRAME_SIZE	equ	14	; cached quarter-frame counts for fast rates (01h..0Eh)
 	rvar	QuarterFrameBytes,QFRAME_SIZE
 	if (QuarterFrameBytes>>8) <> ((_ram-1)>>8)
@@ -226,7 +220,7 @@ QFRAME_SIZE	equ	14	; cached quarter-frame counts for fast rates (01h..0Eh)
 	endif
 RAM_END		equ	_ram
 
-	if RAM_END > STACK_TOP-2Ch
+	if RAM_END > STACK_TOP-32h
 	error "RAM variables reach into the stack area"
 	endif
 
@@ -572,10 +566,7 @@ CmdPlay:
 	ex	de,hl
 	pop	hl
 .novoice:
-	ld	(VoiceTbl),de
-	ld	a,(Preloaded)
-	or	a
-	call	z,IndexVoices
+	call	SetVoiceTable
 	ld	b,(hl)			; FM entries (including DAC)
 	inc	hl
 	ld	c,(hl)			; PSG entries
@@ -851,13 +842,10 @@ FMExpire:
 	ret	p			; bit 7 (F_ACTIVE) clear
 	ld	b,a
 	ld	a,c
-	or	a
-	jp	z,.bare
-	cp	80h
-	jp	z,.rest
+	sub	81h
+	jp	c,.bare_or_rest
 ; TR_BASE = packed block/fnum for TR_NOTE + TR_KEY (8-bit wrap).
 ; Since block = (n / 12) & 7, indices repeat every 96 semitones (8 octaves).
-	sub	81h
 	add	a,(ix+TR_KEY)
 	cp	96
 	jp	nc,.wrap
@@ -930,6 +918,9 @@ FMExpire:
 .attack:
 	call	TrackFreq
 	jr	.key
+.bare_or_rest:
+	inc	a			; 80h - 81h = FFh -> 0 (rest); 00h - 81h = 7Fh -> 80h (bare)
+	jr	z,.rest
 .bare:	ld	l,(ix+TR_BASE)
 	ld	h,(ix+TR_BASE+1)
 	jp	.pitch
@@ -1054,36 +1045,24 @@ fixed:	ex	af,af'
 	dec	e
 	endm
 
-; Cache the most common voice addresses in the spare bytes between
-; globals and stack. The full voice range remains available by multiply.
-IndexVoices:
-	push	hl
-	ld	hl,(VoiceTbl)
-	ld	de,25
-	ld	a,h
-	or	l
-	jr	nz,.index
-	ld	de,0			; clear stale pointers on a voice-less replay
-.index:	ld	ix,VoiceIndex
-	ld	b,VOICE_INDEX_SIZE
-.next:	ld	(ix+0),l
-	ld	(ix+1),h
-	add	hl,de
-	inc	ix
-	inc	ix
-	djnz	.next
-	pop	hl
-	ret
-
-; For the remaining IDs compute the address on demand.
-ComputeVoice:
-	ld	de,(VoiceTbl)
-	ld	l,a
+; Patch FMLoadVoice for the song's voice table (DE = address, or 0 if none).
+; Preserves HL.
+SetVoiceTable:
+	ld	(VoiceTblImm+1),de
 	ld	a,d
 	or	e
-	ret	z
+	ld	a,69h			; ld l,c (voice table present)
+	jr	nz,.set
+	ld	a,0C9h			; ret (no voice table)
+.set:	ld	(FMLoadVoice),a
+	ret
+
+; Uploads voice C (00h..7Fh) from the song's voice table (EF on FM).
+; SetVoiceTable patches the first byte to RET when the song has no voices.
+; Computes HL = VoiceTbl + 25 * C in 102 clocks for any voice ID 00h..FFh.
+FMLoadVoice:
+	ld	l,c			; 69h (patched to C9h RET when VoiceTbl == 0)
 	ld	h,0
-	ld	c,l
 	ld	b,h
 	add	hl,hl			; 2n
 	add	hl,bc			; 3n
@@ -1091,26 +1070,9 @@ ComputeVoice:
 	add	hl,hl			; 12n
 	add	hl,hl			; 24n
 	add	hl,bc			; 25n
-	add	hl,de			; HL = &voice[0]
-	jr	UploadVoice
-
-; Uploads voice A from the song's voice table (EF on FM).
-; Use the chip's busy intervals to store the voice and track state.
-; No status polls are needed in this fixed sequence of register writes.
-FMLoadVoice:
-	cp	VOICE_INDEX_SIZE
-	jr	nc,ComputeVoice
-	add	a,a
-	add	a,VoiceIndex&0FFh
-	ld	l,a
-	ld	h,VoiceIndex>>8
-	ld	a,(hl)
-	inc	l
-	ld	h,(hl)
-	ld	l,a
-	ld	a,h
-	or	a
-	ret	z
+VoiceTblImm:
+	ld	de,0			; patched by SetVoiceTable
+	add	hl,de			; HL = &voice[C]
 UploadVoice:
 	ld	e,(ix+TR_PORT)
 	ld	d,YM_A0>>8		; DE = 4000h (part I) or 4002h (part II)
@@ -1990,20 +1952,9 @@ ParsePSG:
 	xor	0Fh
 	ld	(ix+TR_VOL),a
 	res	F_VCACHE,(ix+TR_FLAGS)
-	jr	ParseSettings
+	jp	ParseSettings
 
-ParseFM:
-	ld	l,(ix+TR_PTR)
-	ld	h,(ix+TR_PTR+1)
-	ld	a,(hl)
-	inc	hl
-	cp	0EFh
-	jp	nz,ParseFirst
-	ld	a,(hl)
-	or	a
-	jp	m,ParseUnit		; extended (banked) voice
-	cp	(ix+TR_VOICEID)
-	jr	nz,.new
+ParseFMSame:
 	inc	hl			; same voice: E4/E0 must reach the chip
 	ld	b,PARSE_GUARD-1
 	ld	a,(hl)
@@ -2019,7 +1970,20 @@ ParseFM:
 	inc	hl
 	call	cfPan			; preserves B and HL
 	jr	ParseSettings
-.new:	ld	(ix+TR_VOICEID),a
+
+ParseFM:
+	ld	l,(ix+TR_PTR)
+	ld	h,(ix+TR_PTR+1)
+	ld	a,(hl)
+	inc	hl
+	cp	0EFh
+	jp	nz,ParseFirst
+	ld	a,(hl)
+	or	a
+	jp	m,ParseUnit		; extended (banked) voice
+	cp	(ix+TR_VOICEID)
+	jr	z,ParseFMSame
+	ld	(ix+TR_VOICEID),a
 	ld	c,a
 	inc	hl
 	ld	b,PARSE_GUARD-1
@@ -2046,8 +2010,7 @@ ParseFM:
 .load:	rst	PcmSlot
 	push	hl
 	push	bc
-	ld	a,c
-	call	FMLoadVoice
+	call	FMLoadVoice		; C = voice ID
 	pop	bc
 	pop	hl
 	rst	PcmSlot
@@ -2677,9 +2640,8 @@ cfVoice:
 	ld	i,a
 	jr	.fuse
 .upload:
-	ld	a,c
 	push	hl
-	call	FMLoadVoice
+	call	FMLoadVoice		; C = voice ID
 	pop	hl
 	ret
 
@@ -3373,31 +3335,42 @@ InitClock:
 	ld	de,DpcmCatchUp
 .paceset:
 	ld	(PcmRepeat+1),hl
-	ld	(DacLate+1),bc
-	ld	(DpcmLate+1),de
 	inc	a
-	ld	(WaitFirst+1),a
-	ld	(WaitLast+1),a
 	ld	(TailDelay+1),a
 	ld	hl,DacDpcm
 	bit	7,(hl)
 	jr	nz,.dpcm
+	ld	(DacLate+1),bc
+	ld	(WaitFirst+1),a
+	ld	(WaitLast+1),a
 	ld	hl,PcmMap
-	ld	de,SlowFill
-	ld	bc,DacBreak
-	jr	.ptrs
-.dpcm:	ld	hl,0418h		; jr $+6 for rate 1 (skip djnz + ld b)
-	cp	1
-	jr	z,.dwset
-	ld	l,06h			; ld b, rate-1 for rates 2..26
-	ld	h,a
-	dec	h
-.dwset:	ld	(DpcmWait1),hl
-	ld	(DpcmWait2),hl
+	ld	(MapDispatch+1),hl
+	dec	a
+	cp	PAIR_RATES
+	inc	a
+	jr	c,.clock
+	ld	hl,SlowFill
+	ld	(SlowLoop+1),hl
+	ld	hl,DacBreak
+	ld	(SlowExit+1),hl
+	jr	.clock
+.dpcm:	ld	(DpcmLate+1),de
+	ld	hl,DpcmMap
+	ld	(MapDispatch+1),hl
 	ld	hl,(DacPtr)
 	ld	bc,(DacLeft)
 	add	hl,bc
 	ld	(DacEnd),hl
+	dec	a
+	cp	PAIR_RATES
+	inc	a
+	jr	c,.dpcm_fast
+	ld	hl,DpcmSlowFill
+	ld	(SlowLoop+1),hl
+	ld	hl,DpcmBreak
+	ld	(SlowExit+1),hl
+	jr	.clock
+.dpcm_fast:
 	dec	hl
 	dec	hl
 	dec	hl
@@ -3407,24 +3380,51 @@ InitClock:
 	ld	a,l
 	ld	(DpcmEndLo+1),a
 	ld	a,c
-	ld	hl,DpcmMap
-	ld	de,DpcmSlowFill
-	ld	bc,DpcmBreak
-.ptrs:	ld	(MapDispatch+1),hl
-	ld	(SlowLoop+1),de
-	ld	(SlowExit+1),bc
+	ld	hl,0418h		; jr $+6 for rate 1 (skip djnz + ld b)
+	cp	1
+	jr	z,.dw1
+	ld	l,06h			; ld b, rate-1 for rates 2..26
+	ld	h,a
+	dec	h
+.dw1:	ld	(DpcmWait1),hl
+	cp	4
+	jr	c,.dw2jr
+	dec	h
+	dec	h			; ld b, rate-3 for rates 4..26 (L is already 06h)
+	ld	a,DpcmFull-DpcmFullBranch-2
+	jr	.dw2set
+.dw2jr:	ld	hl,0418h		; jr $+6 for rates 1..3 (Half 2 has +37 T loop/decode overhead)
+	ld	a,DpcmFullShort-DpcmFullBranch-2
+.dw2set:
+	ld	(DpcmWait2),hl
+	ld	(DpcmFullBranch+1),a
+	ld	a,c
 .clock:	exx
 	ld	bc,PCM_CACHE
 	or	a
 	jr	z,.slow
 	cp	57
 	jr	nc,.slow
+	cp	PAIR_RATES+1
+	jr	nc,.mid_slow
 	call	ClockLookup
-.start:	ld	a,(VCOUNT)
+	; Setup + first fetch/decode to Sample 0 takes ~1.30 (PCM) / ~1.50 (DPCM)
+	; scanlines, so Sample 0 lands near VCOUNT + 1.80..2.00 on average.
+	ld	hl,01C0h		; H=+1, L=192 (V+1.75)
+	jr	.vsnap
+.mid_slow:
+	call	ClockLookup
+.start_slow:
+	; Slow-poll rates (> PAIR_RATES) spend ~2 scanlines in setup and
+	; SlowFill/DpcmSlowFill before entering SlowPoll. Setting H = VCOUNT + 3
+	; lets SlowPoll phase-lock Sample 0 to the scanline edge like every
+	; subsequent sample, eliminating rate-band phase drift for both formats.
+	ld	hl,0380h		; H=+3, L=128 (V+3.50)
+.vsnap:
+	ld	a,(VCOUNT)
 	ld	(PcmLast+1),a
-	inc	a
+	add	a,h
 	ld	h,a
-	ld	l,128
 	exx
 	ret
 .slow:
@@ -3444,7 +3444,7 @@ InitClock:
 	pop	hl
 	add	hl,de
 	ex	de,hl
-	jr	.start
+	jr	.start_slow
 ClockLookup:
 	add	a,a
 	ld	e,a
@@ -3786,7 +3786,11 @@ DpcmBreak:
 	jp	DacBreakSaved
 
 DpcmFull:
-	jr	DpcmSecond
+	ld	l,3			; 50 T pad when full at rates 4..26
+.pad:	dec	l
+	jr	nz,.pad
+DpcmFullShort:
+	jr	DpcmSecond		; rates 1..3 land here (101 T >= 90 T YM busy)
 DpcmLoop:
 	decodeDpcm			; 69 + W clocks for 2 decoded samples
 	exx
@@ -3800,7 +3804,8 @@ DpcmWait1:
 	exx
 	sub	e
 	cp	DPCM_GAP		; keep <= 253 queued (matching PCM_COUNT)
-	jr	c,DpcmFull
+DpcmFullBranch:
+	jr	c,DpcmFull		; InitClock patches target to DpcmSecond for rates 1..3
 	decodeDpcm
 DpcmSecond:
 	exx
@@ -3998,9 +4003,9 @@ Preload:
 	push	hl
 	ld	hl,(SongBase)
 	add	hl,de
-	ld	(VoiceTbl),hl
+	ex	de,hl
+	call	SetVoiceTable
 	pop	hl
-	call	IndexVoices
 	ld	a,(hl)			; FM entries including the DAC
 	cp	7
 	jr	c,.count
@@ -4072,6 +4077,7 @@ PreloadEntry:
 	or	a
 	ret	m			; global voices are not supported
 	ld	(ix+TR_VOICEID),a
+	ld	c,a
 	jp	FMLoadVoice
 
 ; Operand bytes of E0..FF while looking for a leading EF; 80h follows a
