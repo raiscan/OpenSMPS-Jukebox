@@ -424,23 +424,34 @@ PSGPeriodTable:
 	endif
 
 ; Commands are taken as soon as they appear; music runs once per V-blank.
+; Check ST_TICKS first on the tick path and poll MB_CMD before ServiceTick,
+; so a command written at V-blank (simultaneous with INT) cannot miss that
+; frame's update.
 MainLoop:
+	ld	hl,TicksDone
+	ld	a,(ST_TICKS)
+	sub	(hl)
+	jr	z,.idle
+	ld	b,a
 	ld	a,(MB_CMD)
 	or	a
-	call	nz,TakeCommand
-	ld	a,(ST_TICKS)
-	ld	hl,TicksDone
-	cp	(hl)
-	jr	z,.idle
+	jr	nz,.cmd
 	inc	(hl)
-	sub	(hl)
-	jr	z,.ontime
-	ld	hl,ST_LATE
-	inc	(hl)
+	djnz	.late
 .ontime:
 	call	ServiceTick
 	jr	MainLoop
+.late:	ld	hl,ST_LATE
+	inc	(hl)
+	jr	.ontime
 .idle:
+	ld	a,(MB_CMD)
+	or	a
+	jr	z,.no_cmd
+.cmd:
+	call	TakeCommand
+	jr	MainLoop
+.no_cmd:
 	ld	a,(DacActive)
 	or	a
 	jr	z,MainLoop
