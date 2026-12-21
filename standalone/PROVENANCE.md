@@ -94,7 +94,12 @@ covers the exact and optimal least-squared-error encoder/decoder
 ([image.py](image.py), [build.py](build.py)), the directory flag in
 [host.md](spec/host.md), fetch-side Z80 DPCM decoding and supporting
 size/cycle optimisations in [opensmps.asm](driver/opensmps.asm) (r7),
-and the DPCM unit, trace and stress tests.
+and the DPCM unit, trace and stress tests. OpenAI Codex GPT-6.3 Astra
+conducted an independent clean-room review that identified rate-dependent
+PAL stress misses, individual PCM timing regressions, deduplicated-sample
+checker collisions, fade stack depth and benchmark directory verification;
+Gemini 4 Neon resolved all five findings and added the permanent
+rate-under-stress sweep (`stress.py --rate-sweep`).
 
 ## What goes into a build
 

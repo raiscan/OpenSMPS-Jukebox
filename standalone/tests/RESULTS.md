@@ -6,13 +6,15 @@
 256-byte lookup tables** (`DPCM_HI` at `1900h`, `DPCM_LO` at `1A00h`,
 built at boot over the initialisation code). Each ROM byte decodes into
 two unsigned 8-bit samples directly into `PCM_CACHE` (`1B00h`–`1BFFh`)
-in `69 + W` Z80 clocks (`34.5 + W/2` clocks per sample), keeping the
-running accumulator in `A'`. All paced send paths (`PcmPaced`,
-`PcmBurst*`, `PcmHead*`, `DacDrain`, `SlowWrite`) remain completely
-shared between PCM and DPCM. The 8 KiB r7 image has SHA-256
-`0d6f45f54b11d7c048016c06a4fa5b5a7b5923cec61311111613b1fe0ba8f8be`
-(`CodeEnd = 1900h`, `RAM_END = 1FACh`, 68 bytes stack with 20 bytes
-peak measured usage).
+in `69 + W` Z80 clocks (`34.5 + W/2` clocks per sample) in the streaming
+loop and `74.75 + W` clocks/byte (`4×`-unrolled `IY`-indexed loop) in
+`DacPrime`, keeping the running accumulator in `A'` during streaming.
+All paced send paths (`PcmPaced`, `PcmBurst*`, `PcmHead*`, `DacDrain`,
+`SlowWrite`) remain completely shared between PCM and DPCM. The 8 KiB r7
+image has SHA-256
+`031edf71ed26dc6b29e2d630dc7afb6d935b2b3ed312641e80d90c753b651319`
+(`CodeEnd = 18FDh`, `RAM_END = 1FC4h`, 44 bytes stack with 30 bytes peak
+measured usage including fades and V-blank IRQ, 20 bytes without fade).
 
 ### Design alternatives measured
 
@@ -21,7 +23,7 @@ budget) and rate `01` tones (NTSC, 3/3/4 waits):
 
 | Fetch-side decode table | Cost / ROM byte | `dpcm-combined` PAL (3/3/4) | `dpcm-combined` PAL (wait 5) | Isolated Rate `01` NTSC | `Fast chords 01` NTSC |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Chosen: 2×256-byte (`DPCM_HI` + `DPCM_LO`)** | `69 + W` T | **70,341 (+1,023, 0 late)** | **71,351 (+13, 0 late)** | **1.0015× (RMS 535)** | **1.0126× (gap 1,518)** |
+| **Chosen: 2×256-byte (`DPCM_HI` + `DPCM_LO`)** | `69 + W` T | **69,559 (+1,805, 0 late)** | **70,789 (+575, 0 late)** | **1.0015× (RMS 504)** | **1.0022× (gap 1,518)** |
 | 1×256-byte (`DPCM_HI` + 4×`rlca`) | `89 + W` T | 70,967 (+397, 0 late) | 72,394 (−1,030, 3 late) | 1.0020× (RMS 693) | 1.0830× (gap 15,399) |
 | 16-byte nibble table (`push`/`pop` + `rrca`×4 + `and 0Fh`) | `124 + W` T | 72,858 (−1,494, 3 late) | 77,209 (−5,845, 3 late) | 1.0437× (RMS 9,916) | 1.2410× (gap 15,653) |
 
@@ -39,107 +41,161 @@ samples sharing a 32 KiB bank so the second ends on `FFFFh`), 12
 high-load fast-chord hits (`01`, `05`, `09`) and 128 retrigger pairs
 (64 PCM + 64 DPCM) passed with zero skipped bytes.
 
-| Tone test (rate `0C`, 1 s 220 Hz) | r6 PCM RMS | r7 PCM RMS | r7 DPCM RMS | r6 PCM w20 | r7 PCM w20 | r7 DPCM w20 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Held chord (`tone-steady`), NTSC | 158 | 161 | 234 | 1.33% | 1.40% | 1.35% |
-| Held chord (`tone-steady`), PAL | 162 | 171 | 271 | 1.24% | 1.10% | 1.14% |
-| Changing chords (`tone-chords`), NTSC | 324 | 257 | 422 | 2.52% | 2.45% | 2.39% |
-| Changing chords (`tone-chords`), PAL | 355 | 471 | 457 | 2.67% | 2.60% | 2.59% |
+| Tone test (rate `0C`, 1 s 220 Hz) | r6 PCM RMS | r7 PCM RMS | r7 DPCM RMS | r6 PCM w20 | r7 PCM w20 | r7 DPCM w20 | r6 / r7 PCM / r7 DPCM max gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Held chord (`tone-steady`), NTSC | 158 | 159 | 176 | 1.33% | 1.30% | 1.24% | 828 / 828 / 877 |
+| Held chord (`tone-steady`), PAL | 162 | 156 | 174 | 1.24% | 1.39% | 1.22% | 828 / 843 / 877 |
+| Changing chords (`tone-chords`), NTSC | 324 | 276 | 311 | 2.52% | 2.48% | 2.59% | 1,526 / 1,529 / 1,529 |
+| Changing chords (`tone-chords`), PAL | 355 | 402 | 266 | 2.67% | 2.68% | 2.61% | 1,526 / 1,529 / 1,529 |
 
 | All-rate & high-load check | r6 PCM | r7 PCM (`--dpcm off`) | r7 DPCM (`--dpcm all`) |
 | --- | ---: | ---: | ---: |
-| Isolated 512 tones (`00h`–`FFh`, NTSC & PAL) duration | 0.9981–1.0022× | 0.9981–1.0022× | 0.9980–1.0022× |
-| Isolated 512 tones highest RMS error (clocks) | 689 | 561 | 592 |
-| `Fast chords 01` NTSC (duration / gap / w20) | 1.0109× / 1,515 / 45.31% | 1.0018× / 1,518 / 44.41% | 1.0126× / 1,518 / 44.23% |
-| `Fast chords 05` NTSC (duration / gap / w20) | 1.0034× / 1,515 / 27.87% | 0.9996× / 1,518 / 26.94% | 0.9995× / 1,518 / 28.18% |
-| `Fast chords 09` NTSC (duration / gap / w20) | 1.0039× / 1,515 / 11.30% | 1.0019× / 1,517 / 9.45% | 1.0018× / 1,518 / 10.76% |
-| `Fast chords 01` PAL (duration / gap / w20) | 1.0113× / 1,515 / 50.77% | 1.0111× / 1,518 / 50.10% | 1.0115× / 1,518 / 51.59% |
-| `Fast chords 05` PAL (duration / gap / w20) | 1.0052× / 1,515 / 29.87% | 0.9996× / 1,518 / 29.04% | 0.9995× / 1,518 / 30.18% |
-| `Fast chords 09` PAL (duration / gap / w20) | 1.0048× / 1,515 / 15.82% | 1.0018× / 1,518 / 12.05% | 1.0018× / 1,518 / 12.34% |
+| Isolated 512 tones (`00h`–`FFh`, NTSC & PAL) duration | 0.9981–1.0022× | 0.9981–1.0022× | 0.9981–1.0022× |
+| Isolated 512 tones highest RMS error (clocks) | 689 | 504 | 624 |
+| Isolated 512 PCM tones vs r6 (better / worse) | — | 283 better / 229 worse (phase) | — |
+| `Fast chords 01` NTSC (dur / RMS / gap / w20) | 1.0109× / 14,099 / 1,515 / 45.31% | 1.0019× / 14,143 / 1,518 / 44.08% | 1.0022× / 18,213 / 1,518 / 43.72% |
+| `Fast chords 05` NTSC (dur / RMS / gap / w20) | 1.0034× / 7,844 / 1,515 / 27.87% | 0.9996× / 5,255 / 1,518 / 26.56% | 0.9995× / 5,718 / 1,518 / 27.13% |
+| `Fast chords 09` NTSC (dur / RMS / gap / w20) | 1.0039× / 4,329 / 1,515 / 11.30% | 1.0018× / 1,277 / 1,517 / 9.07% | 1.0018× / 1,355 / 1,518 / 9.54% |
+| `Fast chords 01` PAL (dur / RMS / gap / w20) | 1.0113× / 14,914 / 1,515 / 50.77% | 1.0113× / 14,941 / 1,518 / 49.52% | 1.0117× / 13,990 / 1,518 / 50.71% |
+| `Fast chords 05` PAL (dur / RMS / gap / w20) | 1.0052× / 10,860 / 1,515 / 29.87% | 0.9996× / 6,026 / 1,518 / 28.02% | 0.9995× / 6,620 / 1,518 / 29.30% |
+| `Fast chords 09` PAL (dur / RMS / gap / w20) | 1.0048× / 5,882 / 1,515 / 15.82% | 1.0019× / 1,475 / 1,518 / 11.93% | 1.0018× / 1,663 / 1,518 / 12.05% |
+
+**Per-metric trade-offs vs r6:**
+- *Chord max gap (+3 clocks, `1,526 → 1,529` and `1,515 → 1,518` in `chip_trace`; `1,523.2 → 1,526.0` in BlastEm):* moving `ParseFM` below `ParsePSG` so FM falls straight into `ParseSettings` saved 120 clocks on PAL `combined` Frame 5 (needed for zero late starts across all 256 DPCM kick rates at wait 5), at the cost of a 12-clock `jr ParseSettings` on `ParsePSG` (mostly offset by −10 clocks from `ParseSetDur`).
+- *Sub-scanline phase on individual `0C` tones and isolated rates:* faster boot (`BuildRates` builds 14 rates rather than 256) and the `ParseFM .same` fast path shift the first DAC write (`t0`) by ~3,800 clocks, changing `t0 mod 228` relative to the 228-clock `VCOUNT` grid. Across all 512 isolated PCM tones this splits 283 better / 229 higher (with the peak dropping from 689 → 504); on `tone-chords` PAL, RMS is 402 vs 355 in r6 (while NTSC improved 324 → 276 and PAL DPCM is 266), and `tone-steady` PAL w20 is 1.39% vs 1.24% (while RMS improved 162 → 156 and NTSC w20 improved 1.33% → 1.30%).
+- *`Fast chords 01` RMS (+44 clocks NTSC, +27 clocks PAL):* switching `PcmRepeat+1` to uncapped `PcmBurst` upon entering `DacDrain` eliminates tail stalling on fast rates (cutting `Fast chords 01` NTSC duration error from +1.09% to +0.19%, cutting `Fast 05/09` RMS by 33%–75%, and lowering the 512-tone max RMS from 689 → 504), with a negligible 0.3% shift in the straight-line residual at rate `01`.
 
 ### Before and after: stress sweep (all 58 runs, three ROM wait settings)
 
 All 58 runs of `stress.py --variants` (18 base + 4 PCM variants + 7 DPCM
 variants, NTSC and PAL) passed with zero late starts and zero skipped
 bytes at `--rom-wait 0`, default 3/3/4 waits, and `--rom-wait 5` (174/174
-runs matched). Latest DAC start (clocks remaining out of 71,364 on PAL,
-59,736 on NTSC):
+runs matched). Every single PCM stress run (all 126 case/region/wait
+cells) is strictly faster than r6. Latest DAC start (clocks remaining
+out of 71,364 on PAL, 59,736 on NTSC):
 
 | Case (PAL, 71,364 budget) | Wait | r6 PCM (left) | r7 PCM (left) | r7 DPCM (left) |
 | --- | --- | ---: | ---: | ---: |
-| `spacing-1` | 0 | 60,391 (+10,973) | 61,074 (+10,290) | 61,787 (+9,577) |
-| `moving-psg` | 0 | 62,828 (+8,536) | 63,296 (+8,068) | 63,920 (+7,444) |
-| `vary-attack` | 0 | 61,828 (+9,536) | 61,898 (+9,466) | 62,667 (+8,697) |
-| `fast-snare` | 0 | 64,115 (+7,249) | 64,012 (+7,352) | 65,125 (+6,239) |
-| `combined` | 0 | 67,745 (+3,619) | 67,035 (+4,329) | 68,231 (+3,133) |
-| `spacing-1` | 3,3,4 | 62,529 (+8,835) | 63,073 (+8,291) | 63,840 (+7,524) |
-| `moving-psg` | 3,3,4 | 64,664 (+6,700) | 65,636 (+5,728) | 66,164 (+5,200) |
-| `vary-attack` | 3,3,4 | 64,320 (+7,044) | 64,032 (+7,332) | 64,785 (+6,579) |
-| `fast-snare` | 3,3,4 | 66,490 (+4,874) | 66,096 (+5,268) | 67,370 (+3,994) |
-| `combined` | 3,3,4 | 70,255 (+1,109) | 69,049 (+2,315) | 70,341 (+1,023) |
-| `spacing-1` | 5 | 63,574 (+7,790) | 64,370 (+6,994) | 64,987 (+6,377) |
-| `moving-psg` | 5 | 65,854 (+5,510) | 66,455 (+4,909) | 66,992 (+4,372) |
-| `vary-attack` | 5 | 65,160 (+6,204) | 65,099 (+6,265) | 65,568 (+5,796) |
-| `fast-snare` | 5 | 67,660 (+3,704) | 67,018 (+4,346) | 68,365 (+2,999) |
-| `combined` | 5 | 71,183 (+181) | 70,104 (+1,260) | 71,351 (+13) |
+| `spacing-1` | 0 | 60,391 (+10,973) | 59,642 (+11,722) | 60,561 (+10,803) |
+| `moving-psg` | 0 | 62,828 (+8,536) | 61,897 (+9,467) | 62,791 (+8,573) |
+| `vary-attack` | 0 | 61,828 (+9,536) | 60,319 (+11,045) | 61,136 (+10,228) |
+| `fast-snare` | 0 | 64,115 (+7,249) | 63,380 (+7,984) | 64,744 (+6,620) |
+| `combined` | 0 | 67,745 (+3,619) | 66,436 (+4,928) | 67,500 (+3,864) |
+| `spacing-1` | 3,3,4 | 62,529 (+8,835) | 61,770 (+9,594) | 62,555 (+8,809) |
+| `moving-psg` | 3,3,4 | 64,664 (+6,700) | 64,096 (+7,268) | 64,711 (+6,653) |
+| `vary-attack` | 3,3,4 | 64,320 (+7,044) | 62,514 (+8,850) | 63,423 (+7,941) |
+| `fast-snare` | 3,3,4 | 66,490 (+4,874) | 65,660 (+5,704) | 66,765 (+4,599) |
+| `combined` | 3,3,4 | 70,255 (+1,109) | 68,386 (+2,978) | 69,559 (+1,805) |
+| `spacing-1` | 5 | 63,574 (+7,790) | 63,052 (+8,312) | 63,442 (+7,922) |
+| `moving-psg` | 5 | 65,854 (+5,510) | 64,930 (+6,434) | 65,696 (+5,668) |
+| `vary-attack` | 5 | 65,160 (+6,204) | 63,661 (+7,703) | 64,144 (+7,220) |
+| `fast-snare` | 5 | 67,660 (+3,704) | 66,719 (+4,645) | 67,676 (+3,688) |
+| `combined` | 5 | 71,183 (+181) | 69,616 (+1,748) | 70,789 (+575) |
 
-On NTSC (59,736-clock budget), every single drum variant had over 22,400
-clocks to spare: `combined` latest start was 36,254 (+23,482) in r6 PCM,
-36,753 (+22,983) in r7 PCM, and 36,991 (+22,745) in r7 DPCM at 3/3/4
-waits (and +23,623 / +23,385 at wait 0; +22,712 / +22,474 at wait 5).
+On NTSC (59,736-clock budget), every drum variant improved by ~3,630–3,830
+clocks over r6 and finished with over 26,400 clocks to spare: `combined`
+latest start dropped from 36,254 (+23,482) in r6 PCM to 32,432 (+27,304)
+in r7 PCM and 32,692 (+27,044) in r7 DPCM at 3/3/4 waits (31,809 / 32,069
+at wait 0; 32,893 / 33,298 at wait 5).
 
-### Full-system emulators, conformance and fuzzing
+### Before and after: all 256 kick and snare rates under peak stress
+
+`stress.py --rate-sweep` sweeps all 256 kick (`81h`) rates (with snare
+fixed at `01h`) and all 256 snare (`82h`) rates (with kick fixed at `0Ch`)
+on `combined` (PCM) and `dpcm-combined` (DPCM) across NTSC, PAL and all
+three ROM wait settings (6,144 simulations). Every single rate passes
+with 0 late starts and 0 skipped bytes, eliminating both the 9 failing
+PAL kick rates in r6 PCM and the 95 failing kick rates in the initial r7
+draft:
+
+| Region | Wait | Swept drum | r6 PCM (fails / worst) | r7 PCM (fails / worst) | r7 DPCM (fails / worst) |
+| --- | --- | --- | ---: | ---: | ---: |
+| NTSC | 0 | kick (`81h`) | 0 / 36,088 (`E4h`) | 0 / 32,280 (`E4h`) | 0 / 32,561 (`E4h`) |
+| NTSC | 0 | snare (`82h`) | 0 / 35,614 (`00h`) | 0 / 31,809 (`00h`) | 0 / 32,080 (`F8h`) |
+| PAL | 0 | kick (`81h`) | 0 / 68,316 (`02h`) | 0 / 66,801 (`03h`) | 0 / 68,137 (`04h`) |
+| PAL | 0 | snare (`82h`) | 0 / 67,745 (`01h`) | 0 / 66,436 (`01h`) | 0 / 67,500 (`01h`) |
+| NTSC | 3,3,4 | kick (`81h`) | 0 / 36,731 (`E4h`) | 0 / 32,917 (`FCh`) | 0 / 33,309 (`E4h`) |
+| NTSC | 3,3,4 | snare (`82h`) | 0 / 36,254 (`00h`) | 0 / 32,432 (`00h`) | 0 / 32,856 (`F1h`) |
+| PAL | 3,3,4 | kick (`81h`) | 0 / 70,572 (`01h`) | 0 / 69,154 (`02h`) | 0 / 70,229 (`03h`) |
+| PAL | 3,3,4 | snare (`82h`) | 0 / 70,255 (`01h`) | 0 / 68,386 (`01h`) | 0 / 69,559 (`01h`) |
+| NTSC | 5 | kick (`81h`) | 0 / 37,004 (`E4h`) | 0 / 33,426 (`F5h`) | 0 / 33,822 (`F1h`) |
+| NTSC | 5 | snare (`82h`) | 0 / 36,525 (`00h`) | 0 / 32,951 (`02h`) | 0 / 33,397 (`FAh`) |
+| PAL | 5 | kick (`81h`) | **9 / 72,040 (`01h`)** | **0 / 70,222 (`02h`)** | **0 / 71,328 (`05h`)** |
+| PAL | 5 | snare (`82h`) | 0 / 71,183 (`01h`) | 0 / 69,616 (`01h`) | 0 / 70,789 (`01h`) |
+
+### Full-system emulators, conformance, stack depth and fuzzing
 
 - **Whole cartridges in instrumented BlastEm** (`stress.py --variants
-  --benchmark`, 58 runs: 44 PCM + 14 DPCM): **4,920 of 4,920 FM attacks**
-  (3,540 PCM + 1,380 DPCM) landed in their expected frames with **0 frame
-  misses**. All four PCM tone runs wrote 12,281 DAC bytes (`0.9990`–`0.9992×`
-  nominal); all four DPCM tone runs wrote 12,282 DAC bytes (`0.9990`–`0.9991×`
-  nominal, max gap 896–899 clocks steady and 1,526 clocks under chords).
-  On PAL `combined`, `worst_chord_span` improved from 0.325 (r6) to 0.318
-  for both PCM and DPCM (4,833 PCM / 4,819 DPCM DAC writes vs 4,787 in r6).
+  --benchmark`, 58 runs: 44 PCM + 14 DPCM, with directory bit-15 flags
+  verified on every ROM): **4,920 of 4,920 FM attacks** (3,540 PCM +
+  1,380 DPCM) landed in their expected frames with **0 frame misses**.
+  Steady-tone max gap dropped from `1,520.4 → 828.8` clocks on NTSC PCM
+  (PAL unchanged at `828.8`); DPCM steady-tone max gap is `879.2` in both
+  regions. Changing-chord max gap is `1,526.0` (vs `1,523.2` in r6) for
+  both PCM and DPCM in both regions. All four PCM tone runs wrote 12,281
+  bytes (`0.9991`–`0.9992×` nominal) and all four DPCM tone runs wrote
+  12,282 bytes (`0.9990`–`0.9991×` nominal). On PAL `combined`,
+  `worst_chord_span` improved from `0.325` (r6) to `0.316` for both PCM
+  and DPCM (4,865 PCM / 4,838 DPCM DAC writes vs 4,787 in r6).
+- **Stack peak (with fades):** recording `min(cpu.sp)` across 110 frames
+  both without fade and with fade requested at each frame 1..12 across
+  `combined`, `dpcm-combined`, `tone-chords`, `dpcm-tone-chords` and
+  `groove-loop` (NTSC & PAL) gave peaks of **20 bytes** without fade and
+  **30 bytes** with fade (`PAL dpcm-combined`; 26 bytes on NTSC
+  `combined`/`dpcm-combined`/`tone-chords` and PAL `combined`/`tone-chords`),
+  leaving **14 bytes of headroom** within the 44-byte stack (`1FC4h`–`1FEFh`).
 - **Full-cartridge audio playback** (`playback.py`): the four-song demo
   passed in both **BlastEm** and **Genesis Plus GX**, NTSC and PAL, built
   with both `--dpcm exact` and `--dpcm all` (8/8 runs).
-- **Conformance, fades and fuzzer:** all four fixtures passed
-  `conformance.py` in NTSC and PAL with `--dpcm exact` and `--dpcm all`;
-  the 12-frame `--fade-sweep` passed on `groove-loop` and `patch_changes`
-  in both modes and regions; `diffcheck.py` passed all 7 oracle stimuli
-  in both regions (14/14); `fuzz.py --seeds 0:150` passed 150/150 NTSC
-  and 150/150 PAL; `unittest discover` passed 46/46 tests including Z80
-  DPCM trace tests (`dpcm-walk.writes`, retrigger from `B0h`, PAL double
-  hits, `FADE_DAC_CUT`, and short DPCM lengths across rate boundaries).
+- **Conformance, fades and fuzzer:** all four fixtures and all 7 oracle
+  stimuli passed `conformance.py` in NTSC and PAL with `--dpcm exact` and
+  `--dpcm all`; the 12-frame `--fade-sweep` passed on `groove-loop` and
+  `patch_changes` in both modes and regions; `diffcheck.py` passed 14/14;
+  `fuzz.py --seeds 0:150` passed 150/150 NTSC and 150/150 PAL; `unittest
+  discover` passed 50/50 tests including Z80 DPCM trace tests
+  (`dpcm-walk.writes`, retrigger from `B0h`, PAL double hits,
+  `FADE_DAC_CUT`, short DPCM lengths, deduplicated PCM/DPCM shared ROM
+  bytes, and ROM directory flag verification).
 
 ### Space and cycle optimisations made in r7
 
-To fit the two 256-byte DPCM lookup tables (`1900h`–`1AFFh`) and 419
-bytes of DPCM streaming/priming/catch-up code inside the 8 KiB Z80 RAM
-image without losing any rate or margin:
+To fit the two 256-byte DPCM lookup tables (`1900h`–`1AFFh`), the 57-word
+`ClockSteps` table and the DPCM streaming/priming/catch-up code inside the
+8 KiB Z80 RAM image while beating r6 across every stress case and rate:
 
-- **Memory layout & RAM.** Moved `FMNoteTable` (192 B) and `CatchUp` /
-  `DpcmCatchUp` (71 B) to `1C00h`–`1D07h`; replaced the 256-byte
-  `QuarterFrameBytes` page (`1A00h`–`1AFFh`) with a 12-entry fast-rate
-  cache (`01h`–`0Ch`) plus on-demand `CalcQuarterFrame` (82 B in page 0),
-  freeing `1A00h`–`1AFFh` for `DPCM_LO`; aliased mutually exclusive FM
-  and PSG fields in track records (`TR_SIZE` 72 → 65 B, saving 63 B RAM);
-  trimmed `VoiceIndex` from 30 to 8 entries (−44 B RAM) and added a
-  24-byte `ClockCache` for rates `01h`–`0Ch`.
+- **Memory layout & RAM.** Moved `Init` into `BootArea` (`1900h`, tail-jumping
+  to `BuildRates` which overwrites `BootArea` and jumps to `MainLoop`),
+  freeing 39 bytes in page 0 for resident helpers (`SetError`, `ClampFMVol`,
+  `cfSetKey`, `cfKeyAdd`); moved `FMNoteTable` (192 B), `CatchUp`/`DpcmCatchUp`
+  and cold helpers (`WriteYM0`/`WriteYM1`, `AlgoCarriers`, `cfUnsupported`,
+  `CmdStop`/`SilenceStatus`) to `1C00h`–`1D3Ch`; replaced the 256-byte
+  `QuarterFrameBytes` page (`1A00h`–`1AFFh`) with a 14-entry fast-rate cache
+  (`01h`–`0Eh`, covering snare `0Eh`) plus on-demand `CalcQuarterFrame` in
+  page 0, freeing `1A00h`–`1AFFh` for `DPCM_LO`; aliased mutually exclusive
+  FM and PSG fields in track records (`TR_SIZE` 72 → 65 B, −63 B RAM);
+  trimmed `VoiceIndex` from 30 to 6 entries (−48 B RAM) and dropped
+  `BankValid`/`HdrFM`/`HdrPSG` (−3 B RAM).
 - **Code compaction.** 2-byte `FlagTable` with `PUSH`/`RET` dispatch
-  (−64 B); arithmetic `CalcClockStep` (`152 + 14r + floor((36+34r)/57)`)
-  replacing the 57-word `ClockSteps` table (−114 B table, net −38 B code);
-  shared `FMOutOneTL` and `FastOneTL` loops plus unified `VolEnvCmd`
-  (−226 B across `FMWriteTLs..ParseFM`); unified `cfLoop`/`cfCall`/`cfReturn`
-  and `ClearModEnv` (−142 B); `SilenceAll` PSG loop and `WriteYMPort`
-  trims (−49 B).
-- **Cycle optimisations.** Inlined the 4th-operator write (`.fourth`) in
-  `UploadVoice` (~710 clocks saved on PAL `combined` / `vary-attack`);
-  `ClockCache` for rates `01h`–`0Ch` (~550 clocks saved before Drum 2
-  start); 2×-unrolled `DacPrime .dloop` and inlined `decodeDpcm` inside
-  `DpcmCatchUp` (−27 T/4 samples, enabling full recovery between fast
-  chords at rate `01`); `DacBreakSaved` disabling the 64-byte reserve
-  once `DacLeft == 0` (cutting isolated peak RMS from 689 → 561 on PCM
-  and 866 → 302 on PAL DPCM rate `02`, and cutting `Fast chords 05/09`
-  RMS by ~50–65%).
+  (−64 B); shared `FMOutOneTL`, `FastOneTL`, `FMApplyVol` and unified
+  `VolEnvCmd` (−241 B); unified `cfLoop`/`cfCall`/`cfReturn`/`cfModSetup`/
+  `FMUploadLevels` via `IxOffset` and `ClearModEnv` (−160 B); shared
+  `ClockLookup` in `InitClock`, `FadeStep` tail jump to `DacDoneAfter`,
+  compact `InitFMEntry` and `ModEnvStep` register pos (−45 B).
+- **Cycle optimisations.** Restored the 57-word `ClockSteps` table (−500 T
+  per sample start at rates `0Dh`–`FFh`/`00h`); moved `SlowLoop`/`SlowExit`,
+  `MapDispatch` and `DacEnd`/`DpcmEndHi`/`Lo` setup into `InitClock` before
+  the `VCOUNT` snapshot (eliminating slow-rate phase lag and saving ~350 T
+  on slow starts and −17 T per V-blank resume); added `ParseFM .same` fast
+  path for preloaded voices (−1,100+ T on update 0); placed `ParseFM` directly
+  above `ParseSettings` (−120 T on PAL `combined` Frame 5); self-modifying
+  `ParseSetDur` (`ld (ix+TR_DUR),a` vs `jp ParseMulDur`, −120 T on Frame 5);
+  4×-unrolled `IY`-indexed `DacPrime .dpcm_prime` (−150 T on PAL snare `01h`
+  prime); 2×-unrolled `PSGExpire .same` (−284 T on Frame 5); single
+  `TR_FLAGS` load in `FMExpire` (−80 T on Frame 5); `CurBank = FFh`
+  eliminating `BankValid` (−115 T on Frame 5); inlined `.fourth` operator
+  write in `UploadVoice` (−710 T on `vary-attack`/`combined`); unrolled
+  `PSGDropCaches`; and uncapped `PcmBurst` on `DacDrain` entry (zero
+  per-V-blank cost, lowering 512-tone max RMS 689 → 504).
 
 ```sh
 python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates --dpcm off
@@ -147,6 +203,9 @@ python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates --dpcm all
 python3 -m standalone.tests.stress --variants --sweep "$CHIPS" --require-match
 python3 -m standalone.tests.stress --variants --sweep "$CHIPS" --require-match --rom-wait 0
 python3 -m standalone.tests.stress --variants --sweep "$CHIPS" --require-match --rom-wait 5
+python3 -m standalone.tests.stress --rate-sweep "$CHIPS" --require-match
+python3 -m standalone.tests.stress --rate-sweep "$CHIPS" --require-match --rom-wait 0
+python3 -m standalone.tests.stress --rate-sweep "$CHIPS" --require-match --rom-wait 5
 ```
 
 ## Keeping a note in tune (r6)
