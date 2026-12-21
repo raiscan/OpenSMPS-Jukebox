@@ -11,12 +11,18 @@ from ..package import read_native
 
 
 def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None, *,
-                  moving_psg=False, vary_attack=False, fast_snare=False):
-    """Change every instrument together, with a new drum rate on every chord."""
+                  moving_psg=False, vary_attack=False, fast_snare=False, voice_offset=0,
+                  rest_chords=()):
+    """Change every instrument together, with a new drum rate on every chord.
+
+    Every lane rests through the chords listed in rest_chords.
+    """
     if not (0 <= changes <= 5 and 1 <= ticks <= 127 and chords >= 2 and 0 <= extra <= 32):
         raise ValueError("Invalid chord exercise")
     source = Path(__file__).parent / "fixtures" / "groove-loop.native.smps.json"
     kit = read_native(source)
+    if not (0 <= voice_offset <= 128 - kit.voice_count):
+        raise ValueError("Voice offset exceeds local S3K voice range")
     voices = int.from_bytes(kit.data[:2], "little")
     bank = Song()
     header(bank, "patches", [(i, 0, 0) for i in range(6)],
@@ -24,6 +30,9 @@ def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None
     for lane in range(9):
         bank.label(lane)
         for i in range(chords):
+            if i in rest_chords and i:
+                bank.db(0x80, ticks)
+                continue
             if lane == 0:
                 if tone is not None:
                     bank.db(0x81 if i == 0 else 0x80, ticks)
@@ -32,7 +41,7 @@ def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None
             elif lane <= 5:
                 # Reset the same controls a clip might set at its start.
                 if not i or lane <= changes:
-                    bank.db(0xEF, (i + lane) % kit.voice_count)
+                    bank.db(0xEF, voice_offset + (i + lane) % kit.voice_count)
                 bank.db(0xE4, 0x6A + i % 3,
                         0xE0, 0x80 if (lane+i) % 2 else 0x40, 0xED, 0x40,
                         0xE1, 0, 0xE8, 0, 0xFA)
@@ -48,17 +57,18 @@ def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None
                 bank.db(0xE4, 0x78, 0xE1, 0, 0xE8, 0, 0xF5, 1, pitch, ticks)
         bank.db(0xF2)
     bank.label("patches")
-    patches = bytearray(kit.data[voices:voices + 25*kit.voice_count])
+    patches = bytearray(25 * voice_offset) + bytearray(kit.data[voices:voices + 25*kit.voice_count])
     if vary_attack:
         # Only the last operator differs. A partial match must still
         # load the new attack rates on every patch change.
         for voice in range(kit.voice_count):
-            patches[25*voice + 8] = 31 - voice
+            patches[25 * (voice_offset + voice) + 8] = 31 - voice
     bank.data.extend(patches)
     project = json.loads(source.read_bytes())
     project["name"] = f"{changes} patch changes / {ticks} ticks"
     project["ticksPerBeat"] = 24
     project["nativeProgram"].update(bankBase64=b64encode(bank.resolve()).decode(),
+                                    localVoiceCount=kit.voice_count + voice_offset,
                                     previewFrames=ticks * chords + 16)
     if tone is not None:
         data, rate = tone

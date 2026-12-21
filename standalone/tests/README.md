@@ -116,8 +116,13 @@ Only hits reaching their final byte count towards the median duration.
 
 ```sh
 python3 -m standalone.tests.pcm --chips "$CHIPS"
-python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates
+python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates --dpcm off
+python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates --dpcm all
 ```
+
+Pass `--dpcm off` for pure 8-bit PCM or `--dpcm all` for 4-bit DPCM (including
+two 16 KiB DPCM samples sharing a 32 KiB bank so the second finishes on `FFFFh`).
+The default `--dpcm exact` uses DPCM only for lossless even-length samples.
 
 This sends known data through the short tail paths, the lookahead threshold,
 the 256-byte wrap and the last byte of a full bank. It checks both
@@ -197,25 +202,45 @@ done
 Run the same load with progressively more patch changes, less time between
 chords, more commands per note, or one sustained PCM tone under the chords.
 Each line of the sweep describes a separate song in one region. The
-default set has 18 songs. Add `--variants` to include four more and
+default set has 18 songs. Add `--variants` to include four PCM variations,
+seven 4-bit DPCM variations (drum and tone cases), and two uncached
+high-voice-ID equivalents (`combined-hi-voices` and
+`dpcm-combined-hi-voices`, using voice IDs `120..123`), and
 `--require-match` to exit with a failure after reporting all the results
 if any timing or playback check fails.
 
 ```sh
 python3 -m standalone.tests.stress --sweep "$CHIPS" --require-match > sweep.jsonl
 python3 -m standalone.tests.stress --sweep "$CHIPS" --variants --require-match > expanded.jsonl
-python3 -m standalone.tests.stress --generate "$work/songs"
+python3 -m standalone.tests.stress --rate-sweep "$CHIPS" --require-match > rates.jsonl
+python3 -m standalone.tests.stress --generate "$work/songs" --variants
 ```
 
 In `spacing-1`, every tick brings a different patch on each FM part
 and another kick or snare. PAL has to play two of these chords on
 frames 5, 10 and 15. The extra songs move all three PSG pitches,
 change the last operator's attack rate, use the fastest snare rate,
-then try all three together. The first 18 files keep their order and
+then try all three together, plus seven 4-bit DPCM variants of the
+busiest drum and tone cases. The first 18 files keep their order and
 contents. Add `--variants` to both `--generate` and `--benchmark` to
-include the extra four on the emulator too.
+include the extra cases on the emulator too.
 
-Try adding `--rom-wait 0` to the expanded sweep. That removes the extra
+`--rate-sweep` sweeps all 256 kick rates (`81h`) and all 256 snare rates
+(`82h`) on `combined`, `dpcm-combined`, `combined-hi-voices` and
+`dpcm-combined-hi-voices` in NTSC and PAL, catching any rate-dependent
+or high-voice-ID deadline miss under peak stress.
+
+To regenerate the per-cell r6 vs #5 vs merged r7 comparison appendix and
+run the documented overload probes (fade during `combined`, extra
+commands on `combined`, and extra distinct `EF` uploads on FM1):
+
+```sh
+python3 -m standalone.tests.compare_r6 --chips "$CHIPS" --blastem "$BLASTEM/libblastem.so" \
+  --out standalone/tests/RESULTS-R6-COMPARISON.md
+python3 -m standalone.tests.compare_r6 --chips "$CHIPS" --overloads-only
+```
+
+Try adding `--rom-wait 0` to `--sweep` or `--rate-sweep`. That removes the extra
 bus waits and exposes writes that reach the YM too quickly. Try
 `--rom-wait 5` to see what happens with five extra clocks on every
 cartridge read. These override the normal repeating 3, 3, 4 pattern.
@@ -230,17 +255,33 @@ python3 -m standalone.tests.conformance --chips "$CHIPS" --pal \
 python3 -m standalone.tests.conformance --chips "$CHIPS" --pal "$work/songs/spacing-1.smps.json"
 ```
 
-The generator saves each song as a small native Deck project. To
-compare two real cartridge builds, run this from the repository root with
-a version of Deck that includes the standalone exporter. The second build
-is optional and needs your own supported ROM. Keep it and the resulting
-cartridges private.
+The generator saves each song as a small native Deck project (with 8-bit PCM
+samples). To build standalone cartridges with the local builder, pass
+`--dpcm all` for the `dpcm-*` cases and `--dpcm off` for the PCM cases;
+`--benchmark` checks each ROM's DAC directory bit-15 flags before running
+the emulator so a mismatched build fails immediately:
 
 ```sh
-mkdir "$work/open" "$work/game"
+mkdir "$work/open"
 for song in "$work/songs"/*.smps.json
 do
   name=$(basename "$song" .smps.json)
+  mode=off
+  case "$name" in dpcm-*) mode=all ;; esac
+  python3 -m standalone.build "$song" -o "$work/open/$name.bin" --autoplay 1 --dpcm "$mode" || exit 1
+done
+```
+
+To compare two real cartridge builds using Deck's exporter (for the PCM cases;
+the second build is optional and needs your own supported ROM — keep it and
+the resulting cartridges private):
+
+```sh
+mkdir -p "$work/open" "$work/game"
+for song in "$work/songs"/*.smps.json
+do
+  name=$(basename "$song" .smps.json)
+  case "$name" in dpcm-*) continue ;; esac
   java -jar "$DECK" rom-jukebox "$work/open/$name.bin" "$song" --autoplay 1 || exit 1
   if [ -n "$GAME_ROM" ]; then
     java -jar "$DECK" rom-jukebox "$work/game/$name.bin" "$song" --rom "$GAME_ROM" --autoplay 1 || exit 1

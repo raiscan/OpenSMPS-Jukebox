@@ -87,6 +87,63 @@ It doesn't inspect the game's implementation. That test is optional.
 Neither the ROM, its driver, the comparison cartridges nor any recorded
 game data are inputs to the standalone build.
 
+## 4-bit DPCM samples
+
+Claude Opus 5.5 wrote the [DPCM format specification](spec/dpcm.md) and
+test vectors (`tests/fixtures/dpcm-walk.*`) from black-box observations
+made with [dpcm_observe.py](tests/dpcm_observe.py) on synthetic songs,
+without reading any retail sound driver code or disassembly.
+
+Gemini 4 Neon implemented 4-bit DPCM cleanly from that specification,
+the test vectors, the existing `standalone/` tree, public Z80/YM2612
+documentation and the test harness, without inspecting any game ROM,
+retail driver, OpenGGF or OpenSMPS-Deck Java codec source. That work
+covers the exact and optimal least-squared-error encoder/decoder
+([dpcm.py](dpcm.py)), the builder's `--dpcm` modes and per-sample report
+([image.py](image.py), [build.py](build.py)), the directory flag in
+[host.md](spec/host.md), fetch-side Z80 DPCM decoding and supporting
+size/cycle optimisations in [opensmps.asm](driver/opensmps.asm) (r7),
+and the DPCM unit, trace and stress tests. OpenAI Codex GPT-6.3 Astra
+conducted five independent clean-room reviews covering rate-dependent
+PAL stress misses, uncached high-voice-ID DPCM deadlines, individual PCM
+and DPCM timing regressions, deduplicated-sample checker collisions,
+benchmark directory verification, static worst-case stack depth, overload
+boundaries and per-cell reporting. Gemini 4 Neon fixed the blocking
+correctness, deadline and regression issues — replacing the fixed voice
+cache with a 102-clock uncached `FMLoadVoice` (58-byte stack, 28-byte
+static worst case), adding physical scanline phase-locking, four-way
+`MapDispatch`, DPCM loop symmetry and faster fade-aware TL uploads, and
+extending `--variants`, `--rate-sweep` and `compare_r6.py`. The last
+review round also found that a command arriving with the V-blank interrupt
+could wait one update. That race was already present in r6. Neon now
+checks the tick before the command, so fades start on the update they were
+requested for. Claude Opus 5.5 coordinated the sessions and made one
+change outside the driver: the fade sweep reports an early completion only
+when the song still sounds just before the expected completion frame.
+Gemini 4 Neon then merged `main` (PR #5, `ea65e4b`, Astra's `PcmFeed`
+checkpoints, `0A`–`1A` read-ahead, full-queue end guard and interval
+checks) into the DPCM branch, combining both designs inside the 8 KiB
+image (`CodeEnd = 18FCh`, 58-byte stack untouched), adding 4-ROM-byte
+(8-sample) DPCM read-ahead with `DpcmCatchUp` and a paced `DpcmTail`
+full-queue guard at rates `0A`–`1A`, extending `pcm.py`'s boundary
+and cadence checks to DPCM, and extending `compare_r6.py` to compare
+r6, #5 and the merged driver side by side. A sixth review by Astra
+flagged stress/isolated gap regressions, a tight 8-clock PAL wait-5
+DPCM margin, an unreached `DpcmTail` drain-guard branch in tests, and
+an unguarded git-revision lookup in `test_trace.py`; Neon recovered all
+six aggregate metrics past their baselines, raised the tightest PAL
+wait-5 DPCM margin to 117 clocks in the standard sweep, added an
+instrumented drain-guard trace test, and guarded the revision test.
+Astra's seventh review approved the result. Its widened search found a
+112-clock case. Claude Opus 5.5 recorded that in RESULTS.md and limited
+the revision test's skip to missing Git history. What remains
+is explicitly documented in [RESULTS.md](tests/RESULTS.md) and its
+[per-cell comparison appendix](tests/RESULTS-R6-COMPARISON.md): overload
+cases beyond the supported workload that also miss deadlines in r6 and #5
+(fades during `combined`, extra commands on top of `combined`, and extra
+distinct `EF` uploads per chord) and individual sub-scanline phase and
+within-hit gap trade-offs against r6 and #5.
+
 ## What goes into a build
 
 - The 68000 front end, font and note icons come from this repository.

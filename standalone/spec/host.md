@@ -44,8 +44,12 @@ Words in the mailbox and directories are little-endian. Directory pointers
 are absolute addresses within the current music window (8000h–FFFFh).
 Zero means no directory. Envelope ID 1 is the first two-byte pointer.
 DAC hit 81h is the first six-byte record. Each record gives a bank byte,
-a two-byte absolute window address, a two-byte sample length and a rate byte.
-Each sample is unsigned 8-bit mono PCM, centred at 80h, contained in one bank.
+a two-byte address, a two-byte length in bytes and a rate byte. Bit 15 of
+the address selects the sample format: `8000h`–`FFFFh` is unsigned 8-bit
+mono PCM centred at `80h` (existing records are unchanged), while
+`0000h`–`7FFFh` is 4-bit DPCM at window address `address | 8000h`
+(see [dpcm.md](dpcm.md)), where `length` ROM bytes decode to `2 × length`
+samples. Each sample is contained in one bank.
 The high bank bit beyond the eight-bit index is always zero for this host.
 
 **Song pointers follow the Deck export format.** The builder places

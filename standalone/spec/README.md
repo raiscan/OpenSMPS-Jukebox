@@ -9,6 +9,7 @@ exports. Run the commands below from this directory.
   (including `FF 00`–`07`), DAC/envelope/modulation semantics, and verified
   onsets for the five public editable examples.
 - [host.md](host.md) describes our 68000 to Z80 interface.
+- [dpcm.md](dpcm.md) gives the 4-bit DPCM sample format observed from retail S3K and what the player and builder should do with it.
 - [oracle.py](oracle.py) is a Python 3.10+ reference
   interpreter, VGM trace extractor, synthetic edge-case generator, and
   cross-checker against the OpenSMPS-Deck headless CLI.

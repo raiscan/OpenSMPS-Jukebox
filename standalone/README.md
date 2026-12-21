@@ -83,7 +83,7 @@ still uses its original interface.
 | FM | 25-byte patches, pan, levels, transposition, detune, slurs, note fill, modulation and SSG-EG writes |
 | PSG | Tone, noise, volume and pitch envelopes |
 | Timing | The overflow tempo counter, tempo and divider changes, counted loops, jumps and calls up to four deep |
-| PCM | Unsigned 8-bit mono, up to 32 KiB per sample. A new hit replaces the previous one |
+| PCM / DPCM | Unsigned 8-bit PCM or 4-bit DPCM (`--dpcm exact\|all\|off`, default `exact`), up to 32 KiB per sample. A new hit replaces the previous one |
 | Space | 32 KiB per song including its patches and directories, separate sample banks and a 4 MiB ceiling for the complete cartridge |
 | Display | Up to 65,535 updates and 65,535 events per score. Reduce `--passes` for a very long loop |
 

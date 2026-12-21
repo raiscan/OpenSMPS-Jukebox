@@ -5,17 +5,20 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from standalone.image import cartridge
 from standalone.package import Sample, Song, read_native
 from standalone.spec.oracle import SongBundle, SpecOracle, build_synthetic_stimuli
 from standalone.music import prepare
+from standalone.tests.compare_r6 import assemble_rev, bwt, make_extra_ef_project
 from standalone.tests.conformance import Chips, PSG, check_pcm, period, reference
 from standalone.tests.patch_changes import chord_project
 from standalone.tests.pcm import timing, window_error
-from standalone.tests.stress import Case, cases, main as stress_main, measure
+from standalone.tests.stress import Case, cases, main as stress_main, measure, verify_rom_dpcm
 
 
 class TraceTests(unittest.TestCase):
@@ -64,7 +67,11 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(original[10], Case("spacing-1", 5, 1, 24))
         with TemporaryDirectory() as scratch:
             path = Path(scratch) / "probe.smps.json"
-            for case in [original[10], *extended[18:]]:
+            drum_variants = [c for c in extended[18:] if not c.tone]
+            tone_variants = [c for c in extended[18:] if c.tone]
+            self.assertEqual([c.name for c in tone_variants], ["dpcm-tone-steady", "dpcm-tone-chords"])
+            self.assertTrue(all(c.dpcm for c in tone_variants))
+            for case in [original[10], *drum_variants]:
                 with self.subTest(name=case.name):
                     path.write_text(json.dumps(case.make()), encoding="utf-8")
                     song = read_native(path)
@@ -73,14 +80,17 @@ class TraceTests(unittest.TestCase):
                     self.assertEqual(resets, [(i, 7) for i in range(24)])
                     self.assertEqual([e["note"] for e in drums], [129, 130] * 12)
                     self.assertEqual(song.samples[130].rate == 1,
-                                     case.name in ("fast-snare", "combined"))
-                    moving = case.name in ("moving-psg", "combined")
+                                     case.fast_snare)
                     for voice in (0, 1, 3):
-                        self.assertEqual(psg[0][voice] != psg[1][voice], moving)
+                        self.assertEqual(psg[0][voice] != psg[1][voice], case.moving_psg)
                     attacks = [bytes.fromhex(keys[i, 0][3])[5:9] for i in range(24)]
                     self.assertEqual({x[:3] for x in attacks}, {b"\x1f" * 3})
-                    self.assertEqual(len(set(attacks)), 4 if case.name in
-                                     ("vary-attack", "combined") else 1)
+                    self.assertEqual(len(set(attacks)), 4 if case.vary_attack else 1)
+                    self.assertEqual(song.voice_count, 4 + case.voice_offset)
+            self.assertEqual(
+                [c.name for c in drum_variants if c.voice_offset],
+                ["combined-hi-voices", "dpcm-combined-hi-voices"],
+            )
 
     def test_strict_sweep_finishes_before_reporting_a_failed_case(self):
         rows = [dict(name="busy", region="PAL", matched=False),
@@ -91,6 +101,37 @@ class TraceTests(unittest.TestCase):
                 stress_main()
             run.assert_called_once_with(Path("chips"), False, 0)
         self.assertEqual([json.loads(line) for line in report.getvalue().splitlines()], rows)
+
+    def test_rate_sweep_cli_requires_match_and_reports_failures(self):
+        rows = [dict(name="dpcm-combined", region="PAL", swept="kick", matched=False),
+                dict(name="dpcm-combined", region="PAL", swept="snare", matched=True)]
+        argv = ["stress", "--rate-sweep", "chips", "--require-match", "--rom-wait", "5"]
+        with patch("sys.argv", argv), patch("standalone.tests.stress.rate_sweep", return_value=rows) as run:
+            with redirect_stdout(StringIO()) as report, self.assertRaisesRegex(SystemExit, "dpcm-combined .*PAL, kick"):
+                stress_main()
+            run.assert_called_once_with(Path("chips"), 5)
+        self.assertEqual([json.loads(line) for line in report.getvalue().splitlines()], rows)
+
+    def test_verify_rom_dpcm_checks_directory_flags(self):
+        front = bytes(256) + b"SEGA" + bytes(252)
+        driver = bytes.fromhex("F3 76")
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            pcm_case = next(c for c in cases(True) if c.name == "combined")
+            dpcm_case = next(c for c in cases(True) if c.name == "dpcm-combined")
+            proj = root / "song.smps.json"
+            proj.write_text(json.dumps(dpcm_case.make()), encoding="utf-8")
+            song = read_native(proj)
+            pcm_rom = root / "pcm.bin"
+            dpcm_rom = root / "dpcm.bin"
+            pcm_rom.write_bytes(cartridge(front, driver, [song], autoplay=0, dpcm="off"))
+            dpcm_rom.write_bytes(cartridge(front, driver, [song], autoplay=0, dpcm="all"))
+            verify_rom_dpcm(pcm_rom, pcm_case)
+            verify_rom_dpcm(dpcm_rom, dpcm_case)
+            with self.assertRaisesRegex(AssertionError, "expected DPCM"):
+                verify_rom_dpcm(pcm_rom, dpcm_case)
+            with self.assertRaisesRegex(AssertionError, "expected PCM"):
+                verify_rom_dpcm(dpcm_rom, pcm_case)
 
     def test_late_hit_is_timed_from_the_requested_frame(self):
         chips = Chips()
@@ -215,6 +256,26 @@ class TraceTests(unittest.TestCase):
             for i in range(2):
                 chips.addresses[i] += 32768
             self.assertGreater(check_pcm(song, layout, chips, hits, True, 6), 0)
+
+    def test_compare_r6_helpers(self):
+        self.assertEqual(bwt([("a", 10, 8), ("b", 10, 10), ("c", 10, 15)]), (1, 1, 1, (5, "c", 10, 15)))
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch) / "ef.smps.json"
+            path.write_text(json.dumps(make_extra_ef_project(124)), encoding="utf-8")
+            song = read_native(path)
+            self.assertEqual(song.voice_count, 128)
+            keys, _, _, drums, _ = reference(song, prepare(song), 25)
+            self.assertEqual(len(keys), 120)
+            self.assertEqual(len(drums), 24)
+            # Shallow clones and source archives lack the #5 revision. Skip
+            # only then, so a real assembler failure still fails the test.
+            root = Path(__file__).resolve().parents[2]
+            have = subprocess.run(["git", "-C", str(root), "cat-file", "-e",
+                                   "ea65e4b:standalone/driver/opensmps.asm"],
+                                  capture_output=True).returncode == 0
+            if not have:
+                self.skipTest("Git history for ea65e4b is unavailable")
+            self.assertEqual(len(assemble_rev("ea65e4b", Path(scratch))), 8192)
 
 
 if __name__ == "__main__":

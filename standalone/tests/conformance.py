@@ -13,7 +13,8 @@ import tempfile
 
 from ..assemble import assemble
 from ..build import load
-from ..image import cartridge, sample_banks, DRIVER, MANIFEST, MAX_SIZE, PAGE
+from ..dpcm import decode as dpcm_decode, encode_dpcm
+from ..image import cartridge, encode_samples, sample_banks, DRIVER, MANIFEST, MAX_SIZE, PAGE
 from ..music import prepare
 from ..spec.oracle import OP_REG_OFFSETS, PATCH_REGISTERS, SongBundle, SpecOracle
 
@@ -25,8 +26,11 @@ class PSG:
         self.latched = 0
         self.registers = [0, 15, 0, 15, 0, 15, 0, 15]
         self.resets = []
+        self.writes = []
 
     def write(self, value, frame=-1):
+        if frame >= 0:
+            self.writes.append((frame, value))
         if value & 128:
             self.latched = (value >> 4) & 7
         reg = self.latched
@@ -183,10 +187,20 @@ def differences(label, expected, actual):
     return len(missing)
 
 
-def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_skips=False):
+def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_skips=False, decoded=None):
     """Check hit positions and bytes independently of pauses to sequence notes."""
-    pcm = {(bank - 1) * PAGE + offset: raw for raw, (bank, offset) in locations.items()}
-    expected, observed = [], []
+    samples = {}
+    formats_at = defaultdict(set)
+    for raw, (bank, offset) in locations.items():
+        is_dpcm = offset < PAGE
+        start = bank * PAGE + (offset if is_dpcm else offset - PAGE)
+        if is_dpcm:
+            expected_pcm = decoded[raw] if decoded is not None and raw in decoded else dpcm_decode(encode_dpcm(raw))
+        else:
+            expected_pcm = raw
+        samples[start, is_dpcm] = expected_pcm
+        formats_at[start].add(is_dpcm)
+    expected, expected_dpcm, observed = [], [], []
     rates = {}
     for hit in drums:
         f = hit["frame"]
@@ -196,29 +210,55 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
             continue
         sample = song.samples[hit["note"]]
         bank, offset = locations[sample.pcm]
-        start = (bank - 1) * PAGE + offset
+        is_dpcm = offset < PAGE
+        start = bank * PAGE + (offset if is_dpcm else offset - PAGE)
         expected.append((f, start))
-        rates[f, start] = sample.rate or 256
+        expected_dpcm.append(is_dpcm)
+        rates[f, start, is_dpcm] = sample.rate or 256
 
     # Count holes inside every hit, including those cut short by the
     # next strike. An unplayed tail isn't a hole. Time only complete hits.
     durations, longest = [], []
     skipped = 0
     start = None
+    is_dpcm = False
+    expected_bytes = b""
+    last = -1
     starts = []
     for i, addr in enumerate(chips.addresses):
-        if addr in pcm:
+        # For DPCM, nibble 0 and nibble 1 of ROM byte 0 both have addr == start.
+        continuing_byte0 = (start == addr and is_dpcm and last == 0)
+        if addr in formats_at and not continuing_byte0:
             start = addr
+            idx = len(observed)
+            if idx < len(expected) and expected[idx][1] == addr:
+                is_dpcm = expected_dpcm[idx]
+            elif len(formats_at[addr]) == 1:
+                is_dpcm = next(iter(formats_at[addr]))
+            else:
+                # Out-of-sync deduplicated address: match byte 0 against PCM vs DPCM.
+                is_dpcm = chips.dac[i] == samples[addr, True][0]
+            expected_bytes = samples[start, is_dpcm]
             first = i
             last = -1
             event = chips.times[i] // period(pal), addr
             observed.append(event)
             starts.append(chips.times[i])
             longest.append(0)
-        if start is None or not 0 <= addr - start < len(pcm[start]):
+        if start is None:
             raise AssertionError(f"DAC read outside a sample at 0x{addr:06X}")
-        pos = addr - start
-        if pos <= last or chips.dac[i] != pcm[start][pos]:
+        rom_len = len(expected_bytes) // 2 if is_dpcm else len(expected_bytes)
+        if not 0 <= addr - start < rom_len:
+            raise AssertionError(f"DAC read outside a sample at 0x{addr:06X}")
+        if is_dpcm:
+            byte_idx = addr - start
+            if last >= 0 and byte_idx == (last >> 1) and (last & 1) == 0:
+                pos = last + 1
+            else:
+                pos = byte_idx * 2
+        else:
+            pos = addr - start
+        if pos <= last or chips.dac[i] != expected_bytes[pos]:
             raise AssertionError(f"Incorrect PCM byte or position at 0x{addr:06X}")
         if pos != last + 1:
             if not allow_skips:
@@ -227,9 +267,10 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
         if pos:
             longest[-1] = max(longest[-1], chips.times[i] - chips.times[i-1])
         last = pos
-        if pos and pos + 1 == len(pcm[start]) and event in rates:
+        rate_key = (*event, is_dpcm)
+        if pos and pos + 1 == len(expected_bytes) and rate_key in rates:
             elapsed = chips.times[i] - chips.times[first]
-            nominal = pos * (297 + 26 * (rates[event] - 1)) / 2
+            nominal = pos * (297 + 26 * (rates[rate_key] - 1)) / 2
             durations.append(elapsed / nominal)
     if report and (expected or observed):
         print(f"  DAC starts: {len(observed)} observed, {len(expected)} requested")
@@ -251,15 +292,53 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
     return differences("DAC starts (frame, sample address)", expected, observed)
 
 
+def fade_psg_reference(psg_updates, fade, pal, count):
+    """Expected PSG state per frame during a fade requested at `fade`."""
+    u_accept = fade + ((fade - 1) // 5 if pal else 0)
+    u_end = u_accept + 215
+    end_frame = u_end - u_end // 6 if pal else u_end
+    expected = []
+    for f in range(count):
+        u = f + f // 5 if pal else f
+        if u >= u_end:
+            expected.append((None, None, None, None))
+            continue
+        step = (u - u_accept + 1) // 3 if u >= u_accept else 0
+        att = step >> 2
+        row = []
+        for ch in psg_updates[u]:
+            if ch is None:
+                row.append(None)
+            else:
+                vol = ch[1] + att
+                row.append(None if vol >= 15 else (ch[0], vol, *ch[2:]))
+        expected.append(tuple(row))
+    return expected, u_accept, end_frame
+
+
+def _dac_prefix(chips, cutoff_time):
+    view = Chips()
+    for i, t in enumerate(chips.times):
+        if t >= cutoff_time:
+            break
+        view.dac.append(chips.dac[i])
+        view.times.append(t)
+        view.addresses.append(chips.addresses[i])
+    return view
+
+
 def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, allow_skips=False):
     music = prepare(song, passes)
     frames = min(65535, unpack_from(">H", music.score, 6)[0] + 5)
     chips, psg, fm = simulate(trace, rom, entry, frames, pal)
-    expected, psg_ref, fm_ref, drums, resets = reference(song, music, frames + int(pal))
+    expected, raw_psg_ref, raw_fm_ref, drums, resets = reference(song, music, frames + int(pal) + 5)
     if pal:
         # The command starts update 0. VBlanks 5, 10, 15... do two updates.
-        psg_ref = [psg_ref[f + f // 5] for f in range(len(psg))]
-        fm_ref = [fm_ref[f + f // 5] for f in range(len(fm))]
+        psg_ref = [raw_psg_ref[f + f // 5] for f in range(len(psg))]
+        fm_ref = [raw_fm_ref[f + f // 5] for f in range(len(fm))]
+    else:
+        psg_ref = raw_psg_ref[:len(psg)]
+        fm_ref = raw_fm_ref[:len(fm)]
     # Two consecutive attacks can fall within a single PAL frame. Keep both.
     hits = defaultdict(list)
     for (f, ch), state in expected.items():
@@ -277,18 +356,35 @@ def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, all
     errors += differences("PSG noise resets (frame, control)", noise, chips.psg.resets)
     errors += check_pcm(song, locations, chips, drums, pal, len(psg), allow_skips=allow_skips)
     if fade_sweep:
-        # Sweep the fade request across a twelve-tick chord. Compare the
-        # first second, before the fade deliberately cuts off the DAC.
-        # Attenuation will change, but the attacks must stay in place.
+        # Sweep the fade request across a twelve-tick chord. Compare FM
+        # attacks and PCM before the fade deliberately cuts off the DAC,
+        # PSG state across the full faded window, and fade completion when
+        # the song outlasts the 216-update fade.
         span = min(60, frames)
         stop = span - (span - 1) // 6 if pal else span
         attacks = {k: len(v) for k, v in hits.items() if k[0] < stop}
         for fade in range(1, min(stop, 13)):
-            faded, _, _ = simulate(trace, rom, entry, span, pal, fade)
-            errors += differences(f"FM attacks during fade from frame {fade}", attacks,
-                                  {k: len(v) for k, v in faded.keys.items()})
-            errors += check_pcm(song, locations, faded, drums, pal, stop, report=False,
+            u_accept = fade + ((fade - 1) // 5 if pal else 0)
+            u_end = u_accept + 215
+            fade_span = min(frames, max(span, u_end + 4))
+            faded, faded_psg, faded_fm = simulate(trace, rom, entry, fade_span, pal, fade)
+            faded_keys = {k: len(v) for k, v in faded.keys.items() if k[0] < stop}
+            errors += differences(f"FM attacks during fade from frame {fade}", attacks, faded_keys)
+            dac_view = _dac_prefix(faded, stop * period(pal)) if fade_span > span else faded
+            errors += check_pcm(song, locations, dac_view, drums, pal, stop, report=False,
                                 allow_skips=allow_skips)
+            exp_psg, _, end_frame = fade_psg_reference(raw_psg_ref, fade, pal, len(faded_psg))
+            errors += differences(f"PSG state during fade from frame {fade}", exp_psg, faded_psg)
+            if end_frame < len(faded_fm) and (fm[end_frame] or any(psg[end_frame])):
+                if faded_fm[end_frame] or any(faded_psg[end_frame]):
+                    print(f"  Fade from frame {fade} did not complete at frame {end_frame}")
+                    errors += 1
+                elif ((fm[end_frame - 1] or any(psg[end_frame - 1]))
+                      and not (faded_fm[end_frame - 1] or any(faded_psg[end_frame - 1]))):
+                    # Only a song that still sounds just before the expected
+                    # completion can show that the fade finished early.
+                    print(f"  Fade from frame {fade} completed before frame {end_frame}")
+                    errors += 1
     return errors
 
 
@@ -308,6 +404,8 @@ def main():
     parser.add_argument("--fade-sweep", action="store_true",
                         help="Also fade from frames 1 to 12 in turn and compare attack timing")
     parser.add_argument("--passes", type=int, default=2, help="Loop passes to score and check")
+    parser.add_argument("--dpcm", choices=("exact", "all", "off"), default=None,
+                        help="Sample storage mode (defaults to exact, or off with --play-rom/--baseline-driver)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--compare", type=Path, help="Require this exact cartridge (built with --autoplay 1)")
     source.add_argument("--play-rom", type=Path,
@@ -320,6 +418,8 @@ def main():
     paths = args.songs or sorted((tests / "fixtures").glob("*.smps.json"))
     songs = [load(path, args.deck) for path in paths]
     driver = args.baseline_driver.read_bytes() if args.baseline_driver else assemble()
+    dpcm_mode = args.dpcm or ("off" if (args.play_rom or args.baseline_driver) else "exact")
+    encoded = encode_samples(songs, dpcm_mode)
     if args.play_rom:
         # Deck builds its own note view and compacts imported music. Compare
         # what the Z80 plays, without substituting the Python packer's bytes.
@@ -331,10 +431,11 @@ def main():
         if binary[MANIFEST:MANIFEST + 6] != b"OSDJ\x00\x03" or unpack_from(">H", binary, MANIFEST+6)[0] != len(songs):
             parser.error("Expected a v3 cartridge with one entry per song")
     else:
-        binary = cartridge(assemble(False), driver, songs, autoplay=0, passes=args.passes)
+        binary = cartridge(assemble(False), driver, songs, autoplay=0, passes=args.passes,
+                           dpcm=dpcm_mode, encoded=encoded)
     if args.compare and args.compare.read_bytes() != binary:
         raise SystemExit("Cartridge differs. Check the songs, order, --passes and build revision.")
-    locations, _ = sample_banks(songs)
+    locations, _ = sample_banks(songs, dpcm=dpcm_mode, encoded=encoded)
     with tempfile.TemporaryDirectory(prefix="opensmps-trace-") as tmp:
         scratch = Path(tmp)
         rom = scratch / "test.bin"
