@@ -379,7 +379,10 @@ def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, all
                 if faded_fm[end_frame] or any(faded_psg[end_frame]):
                     print(f"  Fade from frame {fade} did not complete at frame {end_frame}")
                     errors += 1
-                elif not (faded_fm[end_frame - 1] or any(faded_psg[end_frame - 1])):
+                elif ((fm[end_frame - 1] or any(psg[end_frame - 1]))
+                      and not (faded_fm[end_frame - 1] or any(faded_psg[end_frame - 1]))):
+                    # Only a song that still sounds just before the expected
+                    # completion can show that the fade finished early.
                     print(f"  Fade from frame {fade} completed before frame {end_frame}")
                     errors += 1
     return errors

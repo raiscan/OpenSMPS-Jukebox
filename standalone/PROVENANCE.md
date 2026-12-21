@@ -95,7 +95,7 @@ covers the exact and optimal least-squared-error encoder/decoder
 [host.md](spec/host.md), fetch-side Z80 DPCM decoding and supporting
 size/cycle optimisations in [opensmps.asm](driver/opensmps.asm) (r7),
 and the DPCM unit, trace and stress tests. OpenAI Codex GPT-6.3 Astra
-conducted three independent clean-room reviews covering rate-dependent
+conducted five independent clean-room reviews covering rate-dependent
 PAL stress misses, uncached high-voice-ID DPCM deadlines, individual PCM
 and DPCM timing regressions, deduplicated-sample checker collisions,
 benchmark directory verification, static worst-case stack depth, overload
@@ -104,7 +104,13 @@ correctness, deadline and regression issues — replacing the fixed voice
 cache with a 102-clock uncached `FMLoadVoice` (58-byte stack, 28-byte
 static worst case), adding physical scanline phase-locking, four-way
 `MapDispatch`, DPCM loop symmetry and faster fade-aware TL uploads, and
-extending `--variants`, `--rate-sweep` and `compare_r6.py`. What remains
+extending `--variants`, `--rate-sweep` and `compare_r6.py`. The last
+review round also found that a command arriving with the V-blank interrupt
+could wait one update. That race was already present in r6. Neon now
+checks the tick before the command, so fades start on the update they were
+requested for. Claude Opus 5.5 coordinated the sessions and made one
+change outside the driver: the fade sweep reports an early completion only
+when the song still sounds just before the expected completion frame. What remains
 is explicitly documented in [RESULTS.md](tests/RESULTS.md) and its
 [per-cell comparison appendix](tests/RESULTS-R6-COMPARISON.md): overload
 cases beyond the supported workload that also miss deadlines in r6 (fades

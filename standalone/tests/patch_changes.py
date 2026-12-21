@@ -11,8 +11,12 @@ from ..package import read_native
 
 
 def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None, *,
-                  moving_psg=False, vary_attack=False, fast_snare=False, voice_offset=0):
-    """Change every instrument together, with a new drum rate on every chord."""
+                  moving_psg=False, vary_attack=False, fast_snare=False, voice_offset=0,
+                  rest_chords=()):
+    """Change every instrument together, with a new drum rate on every chord.
+
+    Every lane rests through the chords listed in rest_chords.
+    """
     if not (0 <= changes <= 5 and 1 <= ticks <= 127 and chords >= 2 and 0 <= extra <= 32):
         raise ValueError("Invalid chord exercise")
     source = Path(__file__).parent / "fixtures" / "groove-loop.native.smps.json"
@@ -26,6 +30,9 @@ def chord_project(changes=5, ticks=12, chords=12, extra=0, drums=True, tone=None
     for lane in range(9):
         bank.label(lane)
         for i in range(chords):
+            if i in rest_chords and i:
+                bank.db(0x80, ticks)
+                continue
             if lane == 0:
                 if tone is not None:
                     bank.db(0x81 if i == 0 else 0x80, ticks)

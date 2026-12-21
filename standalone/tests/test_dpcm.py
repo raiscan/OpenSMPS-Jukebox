@@ -21,6 +21,7 @@ from standalone.package import Sample, Song, read_native
 from standalone.tests.conformance import (
     Chips, build_trace, check_pcm, fade_psg_reference, period, reference, simulate,
 )
+from standalone.tests.conformance import check as conformance_check
 from standalone.tests.patch_changes import chord_project
 
 
@@ -424,6 +425,22 @@ class DpcmZ80TraceTests(unittest.TestCase):
                             self.assertEqual(psg[end_frame], (None, None, None, None))
                             writes_by_mode[mode] = chips.psg.writes
                         self.assertEqual(writes_by_mode["off"], writes_by_mode["all"])
+
+    def test_fade_sweep_accepts_a_rest_just_before_completion(self):
+        # Chord 17 covers updates 204-215, so the song rests right before a
+        # fade from frame 1 completes at frame 216. That silence is the
+        # music, not an early fade.
+        path = self.work / "rest-before-fade.smps.json"
+        path.write_text(json.dumps(chord_project(chords=24, drums=False, rest_chords={17})),
+                        encoding="utf-8")
+        song = read_native(path)
+        for pal in (False, True):
+            with self.subTest(pal=pal):
+                rom = self.work / "rest-before-fade.bin"
+                rom.write_bytes(cartridge(self.front, self.driver, [song], autoplay=0, passes=2))
+                locations, _ = sample_banks([song])
+                self.assertEqual(conformance_check(song, 1, locations, self.trace, rom, pal, 2,
+                                                   fade_sweep=True), 0)
 
 
 if __name__ == "__main__":
