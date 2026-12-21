@@ -26,8 +26,11 @@ class PSG:
         self.latched = 0
         self.registers = [0, 15, 0, 15, 0, 15, 0, 15]
         self.resets = []
+        self.writes = []
 
     def write(self, value, frame=-1):
+        if frame >= 0:
+            self.writes.append((frame, value))
         if value & 128:
             self.latched = (value >> 4) & 7
         reg = self.latched
@@ -289,15 +292,53 @@ def check_pcm(song, locations, chips, drums, pal, frames, report=True, allow_ski
     return differences("DAC starts (frame, sample address)", expected, observed)
 
 
+def fade_psg_reference(psg_updates, fade, pal, count):
+    """Expected PSG state per frame during a fade requested at `fade`."""
+    u_accept = fade + ((fade - 1) // 5 if pal else 0)
+    u_end = u_accept + 215
+    end_frame = u_end - u_end // 6 if pal else u_end
+    expected = []
+    for f in range(count):
+        u = f + f // 5 if pal else f
+        if u >= u_end:
+            expected.append((None, None, None, None))
+            continue
+        step = (u - u_accept + 1) // 3 if u >= u_accept else 0
+        att = step >> 2
+        row = []
+        for ch in psg_updates[u]:
+            if ch is None:
+                row.append(None)
+            else:
+                vol = ch[1] + att
+                row.append(None if vol >= 15 else (ch[0], vol, *ch[2:]))
+        expected.append(tuple(row))
+    return expected, u_accept, end_frame
+
+
+def _dac_prefix(chips, cutoff_time):
+    view = Chips()
+    for i, t in enumerate(chips.times):
+        if t >= cutoff_time:
+            break
+        view.dac.append(chips.dac[i])
+        view.times.append(t)
+        view.addresses.append(chips.addresses[i])
+    return view
+
+
 def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, allow_skips=False):
     music = prepare(song, passes)
     frames = min(65535, unpack_from(">H", music.score, 6)[0] + 5)
     chips, psg, fm = simulate(trace, rom, entry, frames, pal)
-    expected, psg_ref, fm_ref, drums, resets = reference(song, music, frames + int(pal))
+    expected, raw_psg_ref, raw_fm_ref, drums, resets = reference(song, music, frames + int(pal) + 5)
     if pal:
         # The command starts update 0. VBlanks 5, 10, 15... do two updates.
-        psg_ref = [psg_ref[f + f // 5] for f in range(len(psg))]
-        fm_ref = [fm_ref[f + f // 5] for f in range(len(fm))]
+        psg_ref = [raw_psg_ref[f + f // 5] for f in range(len(psg))]
+        fm_ref = [raw_fm_ref[f + f // 5] for f in range(len(fm))]
+    else:
+        psg_ref = raw_psg_ref[:len(psg)]
+        fm_ref = raw_fm_ref[:len(fm)]
     # Two consecutive attacks can fall within a single PAL frame. Keep both.
     hits = defaultdict(list)
     for (f, ch), state in expected.items():
@@ -315,18 +356,32 @@ def check(song, entry, locations, trace, rom, pal, passes, fade_sweep=False, all
     errors += differences("PSG noise resets (frame, control)", noise, chips.psg.resets)
     errors += check_pcm(song, locations, chips, drums, pal, len(psg), allow_skips=allow_skips)
     if fade_sweep:
-        # Sweep the fade request across a twelve-tick chord. Compare the
-        # first second, before the fade deliberately cuts off the DAC.
-        # Attenuation will change, but the attacks must stay in place.
+        # Sweep the fade request across a twelve-tick chord. Compare FM
+        # attacks and PCM before the fade deliberately cuts off the DAC,
+        # PSG state across the full faded window, and fade completion when
+        # the song outlasts the 216-update fade.
         span = min(60, frames)
         stop = span - (span - 1) // 6 if pal else span
         attacks = {k: len(v) for k, v in hits.items() if k[0] < stop}
         for fade in range(1, min(stop, 13)):
-            faded, _, _ = simulate(trace, rom, entry, span, pal, fade)
-            errors += differences(f"FM attacks during fade from frame {fade}", attacks,
-                                  {k: len(v) for k, v in faded.keys.items()})
-            errors += check_pcm(song, locations, faded, drums, pal, stop, report=False,
+            u_accept = fade + ((fade - 1) // 5 if pal else 0)
+            u_end = u_accept + 215
+            fade_span = min(frames, max(span, u_end + 4))
+            faded, faded_psg, faded_fm = simulate(trace, rom, entry, fade_span, pal, fade)
+            faded_keys = {k: len(v) for k, v in faded.keys.items() if k[0] < stop}
+            errors += differences(f"FM attacks during fade from frame {fade}", attacks, faded_keys)
+            dac_view = _dac_prefix(faded, stop * period(pal)) if fade_span > span else faded
+            errors += check_pcm(song, locations, dac_view, drums, pal, stop, report=False,
                                 allow_skips=allow_skips)
+            exp_psg, _, end_frame = fade_psg_reference(raw_psg_ref, fade, pal, len(faded_psg))
+            errors += differences(f"PSG state during fade from frame {fade}", exp_psg, faded_psg)
+            if end_frame < len(faded_fm) and (fm[end_frame] or any(psg[end_frame])):
+                if faded_fm[end_frame] or any(faded_psg[end_frame]):
+                    print(f"  Fade from frame {fade} did not complete at frame {end_frame}")
+                    errors += 1
+                elif not (faded_fm[end_frame - 1] or any(faded_psg[end_frame - 1])):
+                    print(f"  Fade from frame {fade} completed before frame {end_frame}")
+                    errors += 1
     return errors
 
 

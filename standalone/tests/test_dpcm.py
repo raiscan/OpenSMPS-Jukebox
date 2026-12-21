@@ -3,6 +3,7 @@
 
 from dataclasses import replace
 from itertools import product
+import json
 from math import isinf
 import os
 from pathlib import Path
@@ -16,8 +17,11 @@ from standalone.dpcm import STEPS, choose_encoding, decode, encode_dpcm, encode_
 from standalone.driver.tools.smpsbuild import Song as Bank, header
 from standalone.image import PAGE, cartridge, encode_samples, music_page, sample_banks
 from standalone.music import prepare
-from standalone.package import Sample, Song
-from standalone.tests.conformance import Chips, build_trace, check_pcm, period, simulate
+from standalone.package import Sample, Song, read_native
+from standalone.tests.conformance import (
+    Chips, build_trace, check_pcm, fade_psg_reference, period, reference, simulate,
+)
+from standalone.tests.patch_changes import chord_project
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -375,6 +379,51 @@ class DpcmZ80TraceTests(unittest.TestCase):
                 self.assertGreaterEqual(locs[pcm_raw][1], PAGE)
                 self.assertEqual(check_pcm(song, locs, chips, events, pal, 12, report=False), 0)
                 self.assertEqual(bytes(chips.dac), bytes.fromhex("90 B0 56 90 B0"))
+
+    def test_z80_fade_acceptance_completion_and_psg_latches(self):
+        # Verify fade acceptance update, completion frame, faded PSG state,
+        # and PCM-vs-DPCM PSG latch sequence across fade frames 1..12 on both
+        # groove-loop and patch_changes in NTSC and PAL.
+        groove = read_native(FIXTURES / "groove-loop.native.smps.json")
+        patch_path = self.work / "patch_changes_fade.smps.json"
+        patch_path.write_text(json.dumps(chord_project(chords=24)), encoding="utf-8")
+        patches = read_native(patch_path)
+        cases = [("groove-loop", groove, 4), ("patch_changes", patches, 2)]
+        total_updates = 260
+        for name, song, passes in cases:
+            music = prepare(song, passes)
+            _, raw_psg_ref, _, _, _ = reference(song, music, total_updates + 5)
+            roms = {}
+            for mode in ("off", "all"):
+                enc = encode_samples([song], mode)
+                rom = self.work / f"fade-{name}-{mode}.bin"
+                rom.write_bytes(cartridge(self.front, self.driver, [song],
+                                          autoplay=0, passes=passes, dpcm=mode, encoded=enc))
+                roms[mode] = rom
+            for pal in (False, True):
+                _, base_psg, base_fm = simulate(self.trace, roms["off"], 1, total_updates, pal)
+                for fade in range(1, 13):
+                    with self.subTest(song=name, pal=pal, fade=fade):
+                        exp_psg, u_accept, end_frame = fade_psg_reference(
+                            raw_psg_ref, fade, pal, len(base_psg)
+                        )
+                        u_step1 = u_accept + 2
+                        step1_frame = u_step1 - u_step1 // 6 if pal else u_step1
+                        writes_by_mode = {}
+                        for mode in ("off", "all"):
+                            chips, psg, fm = simulate(
+                                self.trace, roms[mode], 1, total_updates, pal, fade
+                            )
+                            self.assertEqual(psg, exp_psg)
+                            first_fm_diff = next(
+                                f for f in range(len(fm)) if fm[f] != base_fm[f]
+                            )
+                            self.assertEqual(first_fm_diff, step1_frame)
+                            self.assertTrue(fm[end_frame - 1] or any(psg[end_frame - 1]))
+                            self.assertEqual(fm[end_frame], {})
+                            self.assertEqual(psg[end_frame], (None, None, None, None))
+                            writes_by_mode[mode] = chips.psg.writes
+                        self.assertEqual(writes_by_mode["off"], writes_by_mode["all"])
 
 
 if __name__ == "__main__":

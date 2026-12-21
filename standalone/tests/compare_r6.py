@@ -386,16 +386,28 @@ def generate_report(chips, r6_drv, head_drv, blastem=None, overloads_only=False)
         max_r6 = max(v[1] for v in t_r6.values())
         max_p = max(v[1] for v in t_r7p.values())
         max_d = max(v[1] for v in t_r7d.values())
+        mgap_r6 = sum(v[2] for v in t_r6.values()) / 512
+        mgap_p = sum(v[2] for v in t_r7p.values()) / 512
+        mgap_d = sum(v[2] for v in t_r7d.values()) / 512
+        wgap_r6_k, wgap_r6 = max(((k, v[2]) for k, v in t_r6.items()), key=lambda x: x[1])
+        wgap_p_k, wgap_p = max(((k, v[2]) for k, v in t_r7p.items()), key=lambda x: x[1])
+        wgap_d_k, wgap_d = max(((k, v[2]) for k, v in t_r7d.items()), key=lambda x: x[1])
         min_dp, max_dp = min(v[0] for v in t_r7p.values()), max(v[0] for v in t_r7p.values())
         min_dd, max_dd = min(v[0] for v in t_r7d.values()), max(v[0] for v in t_r7d.values())
+        def _rk(k):
+            return f"{'PAL' if k[0] else 'NTSC'} `{k[1]:02X}h`"
         out.extend([
             "",
             f"- Isolated 512 PCM duration range: `{min_dp:.4f}×–{max_dp:.4f}×` "
             f"(mean RMS `{mean_r6:.2f} → {mean_p:.2f}`, max RMS `{max_r6:.1f} → {max_p:.1f}`, "
+            f"mean max-gap `{mgap_r6:.2f} → {mgap_p:.2f}`, "
+            f"overall max gap `{wgap_r6}` at {_rk(wgap_r6_k)} → `{wgap_p}` at {_rk(wgap_p_k)}, "
             f"rate `0Ch` w20 NTSC `{t_r6[(False, 12)][3]:.2%} → {t_r7p[(False, 12)][3]:.2%}`, "
             f"PAL `{t_r6[(True, 12)][3]:.2%} → {t_r7p[(True, 12)][3]:.2%}`).",
             f"- Isolated 512 DPCM duration range: `{min_dd:.4f}×–{max_dd:.4f}×` "
             f"(mean RMS `{mean_d:.2f}`, max RMS `{max_d:.1f}`, "
+            f"mean max-gap `{mgap_d:.2f}` vs r6 PCM `{mgap_r6:.2f}`, "
+            f"overall max gap `{wgap_d}` at {_rk(wgap_d_k)}, "
             f"rate `0Ch` w20 NTSC `{t_r7d[(False, 12)][3]:.2%}`, PAL `{t_r7d[(True, 12)][3]:.2%}`).",
         ])
 
