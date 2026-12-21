@@ -32,37 +32,38 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 
 | Range | Use |
 | --- | --- |
-| `0000h`–`00BFh` | Vectors, boot init, quarter-frame divider, `KeyCodes`, `cfTie`/`cfNone` |
+| `0000h`–`00BFh` | Vectors, quarter-frame divider (`CalcQuarterFrame`), `KeyCodes`, `cfTie`/`cfNone`, `SetError`, `ClampFMVol`, `cfSetKey`/`cfKeyAdd` |
 | `00C0h`–`00FFh` | Coordination flag dispatch table (2-byte pointers for `E0h`–`FFh`) |
 | `0100h`–`01A7h` | Page-aligned PSG period table (84 words) |
-| `01A8h`–`18FFh` | Resident code, PCM and 4-bit DPCM streaming loops, `AlgoCarriers` (`CodeEnd = 1900h`) |
-| `1900h`–`19FFh` | Voice preload and chip initialisation at boot, then `DPCM_HI` (256-byte high-nibble step table) |
+| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 words), PCM and 4-bit DPCM streaming loops (`CodeEnd = 18FDh`) |
+| `1900h`–`19FFh` | Boot initialisation (`Init`, `Preload`, `InitChips`), then `DPCM_HI` (256-byte high-nibble step table) |
 | `1A00h`–`1AFFh` | `DPCM_LO` (256-byte low-nibble step table, built at boot) |
 | `1B00h`–`1BFFh` | Boot table builder (`BuildRates`), then the page-aligned 256-byte decoded PCM ring (`PCM_CACHE`) |
 | `1C00h`–`1CBFh` | Page-aligned FM pitch table (`FMNoteTable`, 96 words) |
-| `1CC0h`–`1D07h` | `CatchUp` (PCM) and `DpcmCatchUp` (DPCM) fast catch-up paths |
-| `1D08h`–`1F50h` | Nine track records of 65 bytes each (mutually exclusive FM/PSG fields aliased) |
-| `1F51h`–`1F77h` | Globals, streaming state (`DacDpcm`, `DacAcc`, `DacEnd`) and bank shadows |
-| `1F78h`–`1FABh` | Cached tables for fast paths: `VoiceIndex` (8 voices), `QuarterFrameBytes` (`01h`–`0Ch`), `ClockCache` (`01h`–`0Ch`) |
-| `1FACh`–`1FEFh` | Stack from `1FF0h` down (68 bytes; assembly fails if work RAM passes `1FB4h`) |
+| `1CC0h`–`1D3Ch` | `CatchUp`, `DpcmCatchUp`, `WriteYM0`/`WriteYM1`, `AlgoCarriers`, `cfUnsupported`, `CmdStop`/`SilenceStatus` |
+| `1D3Dh`–`1F85h` | Nine track records of 65 bytes each (mutually exclusive FM/PSG fields aliased) |
+| `1F86h`–`1FA9h` | Globals, streaming state (`DacDpcm`, `DacAcc`, `DacEnd`) and bank shadow (`CurBank`) |
+| `1FAAh`–`1FC3h` | Cached tables for fast paths: `VoiceIndex` (6 voices) and `QuarterFrameBytes` (`01h`–`0Eh`) |
+| `1FC4h`–`1FEFh` | Stack from `1FF0h` down (44 bytes; measured peak call+IRQ depth including fade is 30 bytes; assembly fails if work RAM passes `1FC4h`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
 Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
 and a short service routine, `PcmDispatch` selects the pacing path and the
-streaming loops patch their waits and tick comparisons. `SetDivider` sets
-the target of `ParseSetDur` so that divider 1 bypasses the multiply. The
-interrupt handler counts ticks without touching the YM address latch or
-the ring.
+streaming loops patch their waits, `MapDispatch` and tick comparisons.
+`SetDivider` patches `ParseSetDur` between `ld (ix+TR_DUR),a` and
+`jp ParseMulDur` so divider 1 has zero branch overhead. The interrupt
+handler counts ticks without touching the YM address latch or the ring.
 
 **Reload the whole image before a hardware reset.** The 68000 front end
-already does this for each selection. During the eight quiet frames
-`BuildRates` populates `QuarterFrameBytes` and `ClockCache` for fast rates
-`01h`–`0Ch` (slower rates compute on demand with `CalcQuarterFrame` and
-`CalcClockStep`), then builds the two page-aligned 256-byte DPCM step
-tables (`DPCM_HI` at `1900h` and `DPCM_LO` at `1A00h`), overwriting the
-boot routines in `1900h`–`19FFh`. The first sample transfer can then
-overwrite `BuildRates` itself in `1B00h`–`1BFFh`. An ordinary stop and
-play in the same region needs no reset.
+already does this for each selection. During the eight quiet frames `Init`
+runs from `1900h`, calls `InitChips` and `Preload`, and tail-jumps to
+`BuildRates` in `1B00h`. `BuildRates` populates `QuarterFrameBytes` for
+rates `01h`–`0Eh` (slower rates compute on demand with `CalcQuarterFrame`),
+builds the two page-aligned 256-byte DPCM step tables (`DPCM_HI` at
+`1900h` and `DPCM_LO` at `1A00h`, overwriting the boot routines in
+`1900h`–`19FFh`), enables interrupts and jumps to `MainLoop`. The first
+sample transfer can then overwrite `BuildRates` itself in `1B00h`–`1BFFh`.
+An ordinary stop and play in the same region needs no reset.
 
 ## Host protocol
 
@@ -274,9 +275,9 @@ fades and `FADE_DAC_CUT` behave identically for PCM and DPCM.
 free-running counter](../spec/host.md) the jukebox sets up. Each line
 takes 228 Z80 clocks in both regions. A sample interval is
 `(271 + 26 × rate) / 2` clocks. In 256ths of a line that comes to
-`round((271 + 26 × rate) × 32 / 57) = 152 + 14r + floor((36 + 34r) / 57)`.
-`BuildRates` caches rates `01h`–`0Ch` in `ClockCache`, and `CalcClockStep`
-computes slower rates on demand.
+`round((271 + 26 × rate) × 32 / 57)`. Every 57 increments of the rate
+byte adds 832 units, so `ClockSteps` stores 57 words and `InitClock`
+adds 832 per complete group for rates `39h`–`FFh` and `00h`.
 
 - `HL'` holds the next deadline, with the line in H and the fraction
   in L. `DE'` holds the interval. Each byte advances the same deadline
