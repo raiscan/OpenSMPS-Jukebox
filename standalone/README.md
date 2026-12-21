@@ -100,7 +100,11 @@ same time. It reads ahead into a small buffer so it can keep feeding the
 DAC even while the cartridge window is showing the music bank. To
 keep the pitch steady during a big chord the Z80 checks the video chip's
 line counter as it plays. You can hear the difference most easily on a
-long pitched sample. On PAL, every fifth frame has two music updates.
+long pitched sample. With a cymbal, listen for a rough patch in the
+wash as the chord comes in. It's worth checking the end of the sample
+too. Once it runs out, the driver has no more cymbal to play.
+
+On PAL, every fifth frame has two music updates.
 If both call for a drum, the Z80 can play the first attack while it sets
 up the next chord.
 You can still interrupt a drum by playing another one, and changing lots

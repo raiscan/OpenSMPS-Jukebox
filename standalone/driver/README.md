@@ -5,7 +5,7 @@ An independently written Mega Drive Z80 music driver for the S3K dialect of
 SMPS Z80 Type 2 music that OpenSMPS-Deck exports. It runs from an
 8192-byte Z80 RAM image and follows the host contract in
 [host.md](../spec/host.md) and the format in [music.md](../spec/music.md).
-The image identifies itself as `OpenSMPS Z80 r6` at `0010h`.
+The image identifies itself as `OpenSMPS Z80 r7` at `0010h`.
 
 It was written from those two documents, public YM2612, SN76489 and Z80
 documentation, and black-box runs of the spec oracle. No other driver's
@@ -35,15 +35,15 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 | `0000h`–`19FDh` | Resident code and tables. The FM pitch table occupies `1900h`–`19BFh` |
 | `19FEh`–`19FFh` | Spare from `CodeEnd` to the start of boot code |
 | `1A00h`–`1AFFh` | Voice preload and chip initialisation at boot, then 256 quarter-frame lengths |
-| `1B00h`–`1BFFh` | Rate table builder at boot, then a page-aligned ring of upcoming PCM bytes |
+| `1B00h`–`1BFFh` | Reset initialisation and rate table builder at boot, then a page-aligned ring of upcoming PCM bytes |
 | `1C00h`–`1EAAh` | Nine track records of 72 bytes each, followed by globals |
 | `1EABh`–`1EE6h` | Addresses of the first 30 FM voices. Larger IDs still use the full address calculation |
 | `1EE7h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
-Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
-and a short service routine, `PcmDispatch` selects the pacing path and the
-streaming loop patches its waits and tick comparisons. `SetDivider` sets
+Keep the image in writable Z80 RAM. `PcmSlot` and `PcmFeed` switch
+between a return and a short service routine. `PcmDispatch` selects the
+pacing path and the streaming loop patches its waits and tick comparisons. `SetDivider` sets
 the target of `ParseSetDur` so that divider 1 bypasses the multiply. The
 interrupt handler counts ticks without touching the YM address latch or
 the ring.
@@ -247,12 +247,14 @@ sound out of tune. A chord held up the sample during the track walk,
 then the player ran fast to make up for it. Correcting once per frame
 left that pitch change in the recording.
 
-**r6 keeps the time in scanlines.** Use the [224-line video mode and
+**The clock runs in scanlines.** Use the [224-line video mode and
 free-running counter](../spec/host.md) the jukebox sets up. Each line
 takes 228 Z80 clocks in both regions. A sample interval is
 `(271 + 26 × rate) / 2` clocks. In 256ths of a line that comes to
 `round((271 + 26 × rate) × 32 / 57)`. Every 57 rates add exactly 832
-units, so `InitClock` only needs a table of 57 words.
+units. In r7 we store the 57 low bytes. `StepSize` supplies the high
+byte, which changes at remainders 8, 25 and 43. This makes room for
+the extra service routine without shrinking the buffer.
 
 - `HL'` holds the next deadline, with the line in H and the fraction
   in L. `DE'` holds the interval. Each byte advances the same deadline
@@ -263,11 +265,19 @@ units, so `InitClock` only needs a table of 57 words.
   PAL (258 to 202 before truncation). The ordinary wrap at 256 needs
   no adjustment.
 - `DacRun` keeps the sample bank mapped between interrupts. E writes
-  the ring and `C'` reads it. Both wrap within the page. At rates
-  `01` to `1A` the loop normally fetches three bytes for every two
-  sent, then two once it has a reserve. Keep two spaces for final
-  fetches and one to distinguish full from empty. The last one or two
-  reads are explicit, so a sample can end at the last byte of a bank.
+  the ring and `C'` reads it. Both wrap within the page. The player
+  fetches two bytes per pair of writes. With six or more free places it
+  also fetches one extra byte at rates `01` to `09`, or five at `0A`
+  to `1A`. The four extra reads use time we used to spend waiting.
+  `InitClock` shortens the first wait and sets a matching delay for a
+  full queue. The two targets of `Prefetch` must share a page.
+- After a pair there's room for at least one more byte and a sentinel.
+  When fewer than seven bytes remain in ROM, `DacCheck` adds that count
+  to the queue length. A carry means a bulk copy would wrap the write
+  cursor onto the read cursor. There must still be at least two bytes
+  to read, so play another pair with no extra reads and check again.
+  Once they fit, fetch the exact remainder and drain the queue. The
+  sample can end on the last byte of a bank.
 - The fast loop checks V after the second byte. If behind, skip the
   second wait. If ahead, stretch it slightly. At rates `01` to `09`,
   three or more lines late, `CatchUp` sends a third byte and, if the
@@ -290,6 +300,13 @@ units, so `InitClock` only needs a table of 57 words.
   are fewer than 64 bytes left after the second. Otherwise the first
   patches of a big chord can empty the buffer while the Z80 still
   needs the music bank to play the other parts.
+- `PcmFeed` at `20h` fills the gaps between ordinary `PcmSlot` calls at
+  `30h`. During FM and PSG sustains, envelope reads and modulation setup
+  it can send one due byte. The regular slot still checks for the V
+  counter jumping backwards and handles bursts. Keep a regular slot on
+  either side of these short jobs. `PcmFeed` stays off at rates `01`
+  to `09` and during the first of two pending hits. Both entry points
+  must be disarmed when the queue runs dry or another hit replaces it.
 - A second drum can arrive before the first has played a single byte,
   particularly on a PAL double update. `DacRetrigger` detects this and
   calls `DacPrime` to queue roughly an eighth of a frame of the first

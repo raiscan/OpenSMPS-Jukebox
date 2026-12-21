@@ -1,5 +1,63 @@
 # How much can the Z80 get through in one frame?
 
+## The space between two samples
+
+A cymbal can start on time, last the right length and still sound
+rough halfway through. In r7 the Z80 gets a chance to play a single
+byte partway through a sustained FM or PSG note. It also makes better
+use of the time it spends waiting between writes. At rates `0A` to
+`1A` the player can read seven bytes while playing two. That's handy
+when a chord is about to take the cartridge window away from the drums.
+
+We sent the same one-second, 220 Hz tone at rate `0A` through
+[r6](https://github.com/raiscan/OpenSMPS-Jukebox/tree/19597827505378d3e16f3037787628c0594d9f0b/standalone/driver)
+and r7 in the [CPU harness](chip_trace.c), with 3, 3, 4 wait clocks.
+We held the FM chord or changed three or five patches every six ticks.
+The interval error is the RMS difference between each pair of adjacent
+writes and the intended 265.5 clocks. The longest gap is in Z80 clocks.
+The last two columns show the worst duration error over any 20 ms
+stretch of the tone.
+
+| FM changes | r6 interval RMS | r7 interval RMS | r6 longest | r7 longest | r6 worst 20 ms | r7 worst 20 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Held, NTSC | 96.2 | 77.3 | 828 | 812 | 1.27% | 1.04% |
+| Held, PAL | 94.5 | 74.2 | 828 | 903 | 1.29% | 0.94% |
+| Three, NTSC | 143.7 | 131.2 | 1,526 | 1,523 | 2.66% | 2.58% |
+| Three, PAL | 173.7 | 133.9 | 4,302 | 1,523 | 5.83% | 2.67% |
+| Five, NTSC | 154.4 | 146.4 | 2,661 | 2,718 | 3.86% | 3.86% |
+| Five, PAL | 195.4 | 171.6 | 5,443 | 4,719 | 7.86% | 6.27% |
+
+The RMS interval error fell in all six runs. The single longest gap
+grew on a held PAL chord and on five changes together on NTSC. The
+five-change case still exceeds the usual 3.5% short-term pitch budget.
+Stagger the changes if there's an exposed note underneath.
+
+### What we checked in r7
+
+- The [PCM run](pcm.py) checked 708 complete hits across both regions
+  at all 256 rates. It also covered six fast overload cases, six
+  interval tests and 64 retrigger pairs. We compared the byte and ROM
+  address at each write. In development a full queue and a short final
+  read could make a whole page look empty. The test now covers those
+  lengths and the driver checks the free space before that final read.
+- At `0C` with five patches changing, the RMS distance from an even
+  timeline was 314 clocks on NTSC and 259 on PAL. The worst 20 ms
+  errors were 2.45% and 2.70%. At `01` under the same load they were
+  45.42% and 51.38%. A very fast stream can still go badly out of tune.
+- All 44 [load tests](README.md#find-the-first-late-note) passed at
+  each of three cartridge wait settings. The busiest PAL case left
+  3,352 clocks after the last drum start with no waits, 1,049 with
+  3, 3, 4 and 162 with five waits on every read.
+- Both regions passed the four fixtures, six Deck examples and seven
+  generated pieces in the [conformance test](conformance.py). A
+  second Z80 simulator also passed the seven probes and 64 generated
+  songs per region (seeds 0 to 63). These measurements are from
+  emulation. We haven't timed a physical console.
+
+Use the [test setup](README.md) and the commands in the r6 section below
+to repeat the checks. Use the current test scripts with the earlier
+driver to see the four interval checks that fail on r6.
+
 ## Keeping a note in tune
 
 **r6 uses the video chip's line counter to pace the DAC.** Try playing
@@ -49,7 +107,8 @@ correcting the speed throughout the note instead of once a frame.
   contention and the timing of VDP reads on a console remain untested.
 
 To repeat the measurements, use the [test setup](README.md) and run
-these commands from the repository root. For r5 use the driver from
+these commands from the repository root. Use the r6 versions of the
+tests for the historical r5 and r6 figures. For r5 use the driver from
 [the preceding revision](https://github.com/raiscan/OpenSMPS-Jukebox/tree/6e0ea40c9bea78a4cf6a9b843d16747c0b29dbb0/standalone/driver)
 with the same harness. The stricter timing tests will fail on r5.
 

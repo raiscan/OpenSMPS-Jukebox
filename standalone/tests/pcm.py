@@ -13,7 +13,7 @@ from ..driver.tools.smpsbuild import Song as Bank, header
 from ..image import PAGE, cartridge, sample_banks
 from ..package import Sample, Song, read_native
 from .conformance import build_trace, check_pcm, period, simulate
-from .stress import cases, sine
+from .stress import Case, cases, sine
 
 
 def probe(pcm, rate):
@@ -30,9 +30,13 @@ def probes(all_rates=False):
     # Exhaust the short final-fetch paths, wrap the queue indices and
     # finish on the very last byte of a page. Non-periodic test values
     # and the ROM address trace independently identify bad ring reads.
-    for n in (1, 2, 3, 4, 5, 95, 96, 97, 252, 253, 254, 255, 256, 257, 1023, PAGE):
-        yield probe(bytes((i * 31 ^ i >> 3) & 255 for i in range(n)), 12), False
-    rates = range(256) if all_rates else (1, 2, 6, 12, 14, 26, 27, 56, 57, 60, 96, 255, 0)
+    # By 1023 bytes both refill paths have had time to fill the ring.
+    # Try every possible remainder when it switches to a final short read.
+    data = bytes((i * 31 ^ i >> 3) & 255 for i in range(PAGE))
+    for rate in (9, 10, 12):
+        for n in (*range(1, 9), 95, 96, 97, *range(249, 261), *range(1023, 1031), PAGE):
+            yield probe(data[:n], rate), False
+    rates = range(256) if all_rates else (1, 2, 6, 9, 10, 12, 14, 26, 27, 56, 57, 60, 96, 255, 0)
     for rate in rates:
         yield probe(*sine(rate)), True
 
@@ -104,6 +108,49 @@ def run_batch(tests, trace, rom, front, driver, *, pressure=False):
                         raise AssertionError("Duration more than 1% off nominal")
             except AssertionError as exc:
                 yield f"{tv} {song.name}: {exc}"
+
+
+# Each case has a limit for RMS interval error (clocks), maximum gap
+# (clocks) and worst 20 ms error. Five changes at this rate deliberately
+# go beyond the ordinary 3.5% pitch budget.
+CADENCE_CASES = (
+    (Case("Held", 0, ticks=90, chords=2, tone=True), 90, 1050, .035),
+    (Case("Three", 3, ticks=6, chords=16, tone=True), 145, 1800, .035),
+    (Case("Five", 5, ticks=6, chords=16, tone=True), 180, 5000, .07),
+)
+
+
+def cadence(trace, rom, front, driver, project):
+    """A short gap followed by a long one can hide in the whole-note figures."""
+    rate = 0x0a
+    step = (271 + 26 * rate) / 2
+    tone = Sample(*sine(rate))
+    songs = []
+    for case, *_ in CADENCE_CASES:
+        project.write_text(json.dumps(case.make()), encoding="utf-8")
+        songs.append(replace(read_native(project), samples={0x81: tone}))
+    locations, _ = sample_banks(songs)
+    rom.write_bytes(cartridge(front, driver, songs))
+    for pal in (False, True):
+        tv = "PAL" if pal else "NTSC"
+        for entry, (case, rms_max, gap_max, limit) in enumerate(CADENCE_CASES, 1):
+            chips, _, _ = simulate(trace, rom, entry, 80, pal)
+            name = f"{tv} rate {rate:02X}, {case.changes} patch changes"
+            try:
+                check(chips, tone, locations[tone.pcm])
+                ratio, jitter = timing(chips.times, rate)
+                gaps = [b - a for a, b in zip(chips.times, chips.times[1:])]
+                rms = sqrt(fsum((gap - step) ** 2 for gap in gaps) / len(gaps))
+                worst = window_error(chips.times, rate, pal)
+                print(f"{name}: RMS interval error {rms:.1f} clocks, "
+                      f"longest gap {max(gaps)}, worst 20 ms error {worst:.2%}")
+                if abs(1 - ratio) > .01 or jitter > 700:
+                    raise AssertionError(f"Duration {ratio:.4f}x, timing RMS {jitter:.0f} clocks")
+                if rms > rms_max or max(gaps) > gap_max or worst > limit:
+                    raise AssertionError(f"Expected interval RMS <= {rms_max} clocks, "
+                                         f"gap <= {gap_max} and 20 ms error <= {limit:.1%}")
+            except AssertionError as exc:
+                yield f"{name}: {exc}"
 
 
 def double_update(trace, rom, front, driver):
@@ -181,11 +228,12 @@ def main():
         for first in range(0, len(tests), 80):
             failures.extend(run_batch(tests[first:first + 80], trace, rom, front, driver))
         failures.extend(run_batch(pressure, trace, rom, front, driver, pressure=True))
+        failures.extend(cadence(trace, rom, front, driver, project))
         if failures:
             raise SystemExit("\n".join(failures))
         pairs = double_update(trace, rom, front, driver)
-        print(f"{len(tests)*2} complete hits, {len(pressure)*2} high-load hits "
-              f"and {pairs} retrigger pairs verified")
+        print(f"{len(tests)*2} complete hits, {len(pressure)*2} high-load hits, "
+              f"{len(CADENCE_CASES)*2} cadence runs and {pairs} retrigger pairs verified")
 
 
 if __name__ == "__main__":
