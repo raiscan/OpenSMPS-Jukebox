@@ -71,6 +71,15 @@ speed correction with deadlines based on the VDP line counter. The two
 CPU harnesses now supply the counter, and the [PCM test](tests/pcm.py)
 checks how much a short part of the note can stretch or shrink.
 
+We heard a rough edge on a cymbal wash. The timing of individual
+writes varied even where the pitch test passed. For r7 Astra worked
+from our r6 source, cartridge output and a new test of the intervals
+between writes. We kept the same synthetic input on both sides of the
+comparison. We changed when OpenSMPS can serve a byte and how far it
+reads ahead, without using the implementation of another driver.
+The [r7 results](tests/RESULTS.md#the-space-between-two-samples) include
+the cases where the worst gap grew.
+
 For a separate comparison we ran the same synthetic songs through the
 existing jukebox exporter with a locally supplied game ROM. The
 [emulator probe](tests/log_ports.c) observes sound writes and their times.
