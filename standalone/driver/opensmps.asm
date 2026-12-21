@@ -528,10 +528,11 @@ TakeCommand:
 ; Commands
 ; ---------------------------------------------------------------------------
 CmdFade:
-	ld	a,(Playing)
+	ld	hl,Playing
+	ld	a,(hl)
 	or	a
 	ret	z
-	ld	hl,Fading
+	inc	hl
 	ld	a,(hl)
 	or	a
 	ret	nz
@@ -1122,6 +1123,7 @@ VoiceTblImm:
 	ld	de,0			; patched by SetVoiceTable
 	add	hl,de			; HL = &voice[C]
 UploadVoice:
+	rst	PcmSlot
 	ld	e,(ix+TR_PORT)
 	ld	d,YM_A0>>8		; DE = 4000h (part I) or 4002h (part II)
 	; The four maximum-rate writes only shorten a release in progress.
@@ -1875,13 +1877,17 @@ PSGSilenceStop:
 PSGDropCaches:
 	push	hl
 	ld	hl,Tracks+SLOT_PSG*TR_SIZE+TR_FLAGS
-	ld	de,TR_SIZE
-	ld	b,3
-.clr:	ld	a,(hl)
+	ld	a,(hl)
 	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
 	ld	(hl),a
-	add	hl,de
-	djnz	.clr
+	ld	hl,Tracks+(SLOT_PSG+1)*TR_SIZE+TR_FLAGS
+	ld	a,(hl)
+	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
+	ld	(hl),a
+	ld	hl,Tracks+(SLOT_PSG+2)*TR_SIZE+TR_FLAGS
+	ld	a,(hl)
+	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
+	ld	(hl),a
 	pop	hl
 	ret
 
@@ -1903,7 +1909,11 @@ PSGEnvStep:
 	ld	(ix+TR_ENVPOS),e
 .value:	ld	(ix+TR_ENVVAL),a
 	jp	PSGWriteVol
-.cmd:	call	VolEnvCmd
+.cmd:	cp	81h			; common parked rest: skip VolEnvCmd
+	jr	z,.rest0
+	cp	83h			; common parked silence: skip VolEnvCmd
+	jr	z,.sil0
+	call	VolEnvCmd
 	ld	(ix+TR_ENVPOS),e
 	jr	nc,.value
 	cp	81h
@@ -2011,8 +2021,7 @@ ParseFM:
 	or	(hl)
 	ld	(ix+TR_PAN),a
 	inc	hl
-.load:	rst	PcmSlot
-	push	hl
+.load:	push	hl
 	push	bc
 	call	FMLoadVoice		; C = voice ID
 	pop	bc
@@ -2402,12 +2411,7 @@ StopTrack:
 	jp	nc,PSGSilenceStop
 	bit	F_TIE,(ix+TR_FLAGS)
 	ret	nz
-	push	bc
-	ld	a,28h
-	ld	c,06h
-	call	WriteYM0
-	pop	bc
-	ret
+	jp	FMRelease
 
 ; ===========================================================================
 ; Coordination flags. Entered with A = flag, HL = first operand; each
@@ -2435,16 +2439,28 @@ cfPan:
 	ld	a,(ix+TR_PAN)
 	and	3Fh
 	or	c
+	ld	c,a
 	cp	(ix+TR_PAN)
 	jr	nz,.write
 	ld	a,(ix+TR_VOICEID)	; an EE direct write invalidates the shadow
 	inc	a
 	ret	nz
-	ld	a,(ix+TR_PAN)
-.write:	ld	(ix+TR_PAN),a
-	ld	c,a
+.write:	ld	(ix+TR_PAN),c
 	ld	a,0B4h
-	jp	WriteTrackFMReg		; the DAC slot maps to B6h on part II
+	add	a,(ix+TR_CHOFF)		; the DAC slot maps to B6h on part II
+	ex	af,af'
+	ld	e,(ix+TR_PORT)
+	ld	d,YM_A0>>8
+.busy:	ld	a,(YM_ST)
+	rlca
+	jr	c,.busy
+	ex	af,af'
+	ld	(de),a
+	inc	e
+	ld	a,c			; addr->data gap >= 15 T-states
+	nop
+	ld	(de),a
+	ret
 
 cfDetune:
 	; Adjacent absolute detunes set a single pitch for the next event.
@@ -3038,9 +3054,8 @@ DacPrime:
 	ld	a,c
 	add	a,a			; 2k decoded samples
 	ld	d,c			; save k across ring setup
-	ld	b,0
 	ld	c,a
-	push	bc
+	push	bc			; high byte is overwritten on pop de
 	xor	a
 	sub	c
 	ld	e,a
@@ -3070,7 +3085,7 @@ DacPrime:
 	dec	h
 	add	iy,bc
 	inc	e
-	jr	nz,.dloop
+	jp	nz,.dloop
 .primed:
 	ld	a,(MusicBank)
 	call	SelectBank
@@ -3720,15 +3735,15 @@ DacBreakSaved:
 	ld	(PcmDispatch+1),hl
 	ld	a,PCM_ON
 	ld	(PcmSlot),a
+	rst	PcmSlot
 	; The fastest rates already spend much of the queue on each
 	; patch. DacTrigger leaves their extra checkpoints disarmed.
 	ld	a,(DacRate)
 	dec	a
 	cp	BURST_RATES
-	jr	c,.skip
-	ld	a,PCM_ON
+	ret	c
+	ld	a,(PcmSlot)		; stays PCM_OFF if rst PcmSlot emptied the ring
 	ld	(PcmFeed),a
-.skip:	rst	PcmSlot
 	ret
 
 ; Beyond PAIR_RATES a variable wait makes corrections expensive.
@@ -3939,7 +3954,7 @@ DpcmTail:
 	ld	a,l
 DpcmTailCount:
 	or	a
-	jr	z,.drain
+	jr	z,DpcmTailDrain
 	; L = 1..5 unread ROM bytes (2..10 samples). If queued + 2*rem >= 256,
 	; drain via DpcmSecond first (queued <= 253 implies rem >= 2, so even
 	; DpcmCatchUp's single decode can never wrap BC past FFFFh).
@@ -3952,14 +3967,19 @@ DpcmTailCount:
 	exx
 	add	a,h
 	ld	h,DPCM_HI>>8
+DpcmTailGuard:
 	jp	c,DpcmSecond
 	ld	a,l
-.tl:	push	af
+	push	af
 	call	DecodeOneDpcm
 	pop	af
 	dec	a
-	jr	nz,.tl
-.drain:	ld	bc,0
+	jr	z,DpcmTailDrain		; rem was 1 -> drain
+	dec	a
+	jp	nz,DpcmSecond		; rem was 3..5 -> paced send, avoid multi-byte stall
+	call	DecodeOneDpcm		; rem was 2 -> decode 2nd byte and drain
+DpcmTailDrain:
+	ld	bc,0
 	jp	DacDrain
 
 ; ===========================================================================
@@ -3978,24 +3998,6 @@ SelectBank:
 	rrca
 	endm
 	ld	(hl),0			; A23 = 0
-	ret
-
-; A = register base, C = value. Select IX's port at the write.
-; Preserves BC and HL. Clobbers AF, AF' and DE.
-WriteTrackFMReg:
-	add	a,(ix+TR_CHOFF)
-	ex	af,af'
-	ld	e,(ix+TR_PORT)
-	ld	d,YM_A0>>8
-.busy:	ld	a,(YM_ST)
-	rlca
-	jr	c,.busy
-	ex	af,af'
-	ld	(de),a
-	inc	e
-	ld	a,c			; addr->data gap >= 15 T-states
-	nop
-	ld	(de),a
 	ret
 
 ; Keys off and silences every FM operator, the DAC and the PSG.
@@ -4036,11 +4038,6 @@ SilenceAll:
 	inc	a
 	djnz	.f16
 	ret
-
-; Output operators per algorithm, as stored slot bits (slot 0 = OP1,
-; 1 = OP2, 2 = OP3, 3 = OP4). Used only to fade.
-AlgoCarriers:
-	db	08h,08h,08h,08h,0Ah,0Eh,0Eh,0Fh
 
 CodeEnd:
 BootArea	equ	DPCM_HI
@@ -4326,6 +4323,11 @@ WriteYMPort:
 	ex	af,af'
 	pop	de
 	ret
+
+; Output operators per algorithm, as stored slot bits (slot 0 = OP1,
+; 1 = OP2, 2 = OP3, 3 = OP4). Used only to fade.
+AlgoCarriers:
+	db	08h,08h,08h,08h,0Ah,0Eh,0Eh,0Fh
 
 cfUnsupported:
 	ld	a,ERR_FLAG
