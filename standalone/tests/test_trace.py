@@ -267,11 +267,15 @@ class TraceTests(unittest.TestCase):
             keys, _, _, drums, _ = reference(song, prepare(song), 25)
             self.assertEqual(len(keys), 120)
             self.assertEqual(len(drums), 24)
-            try:
-                blob = assemble_rev("ea65e4b", Path(scratch))
-            except (FileNotFoundError, OSError, subprocess.CalledProcessError):
-                return
-            self.assertEqual(len(blob), 8192)
+            # Shallow clones and source archives lack the #5 revision. Skip
+            # only then, so a real assembler failure still fails the test.
+            root = Path(__file__).resolve().parents[2]
+            have = subprocess.run(["git", "-C", str(root), "cat-file", "-e",
+                                   "ea65e4b:standalone/driver/opensmps.asm"],
+                                  capture_output=True).returncode == 0
+            if not have:
+                self.skipTest("Git history for ea65e4b is unavailable")
+            self.assertEqual(len(assemble_rev("ea65e4b", Path(scratch))), 8192)
 
 
 if __name__ == "__main__":

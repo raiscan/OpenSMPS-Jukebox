@@ -132,8 +132,11 @@ flagged stress/isolated gap regressions, a tight 8-clock PAL wait-5
 DPCM margin, an unreached `DpcmTail` drain-guard branch in tests, and
 an unguarded git-revision lookup in `test_trace.py`; Neon recovered all
 six aggregate metrics past their baselines, raised the tightest PAL
-wait-5 DPCM margin to 117 clocks, added an instrumented drain-guard
-trace test, and guarded the revision test. What remains
+wait-5 DPCM margin to 117 clocks in the standard sweep, added an
+instrumented drain-guard trace test, and guarded the revision test.
+Astra's seventh review approved the result. Its widened search found a
+112-clock case. Claude Opus 5.5 recorded that in RESULTS.md and limited
+the revision test's skip to missing Git history. What remains
 is explicitly documented in [RESULTS.md](tests/RESULTS.md) and its
 [per-cell comparison appendix](tests/RESULTS-R6-COMPARISON.md): overload
 cases beyond the supported workload that also miss deadlines in r6 and #5
