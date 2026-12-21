@@ -69,7 +69,7 @@ def check_envelope(data, modulation):
                 if pos >= len(data):
                     raise MusicError("Missing envelope operand")
                 pos = data[pos] if value == 0x82 else pos + 1
-            elif value < 0x10 or (modulation and (value < 0x80 or value >= 0x85)):
+            elif value < 0x80 or (modulation and value >= 0x85):
                 break
             else:
                 raise MusicError(f"Unsupported envelope byte {value:02X}")

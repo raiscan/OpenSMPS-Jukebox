@@ -78,6 +78,14 @@ class BankTests(unittest.TestCase):
         for data in ("00 01 02 80", "00 01 02 82 01", "0F 81", "00 83"):
             check_envelope(bytes.fromhex(data), False)
         check_envelope(bytes.fromhex("FF FE 84 01 00 80"), True)
+
+    def test_retail_envelope_levels_above_0f(self):
+        # Stock S3K PSG envelopes reach 40h. Sums from 10h silence the channel
+        # and the driver handles larger values as the retail driver does.
+        for data in ("30 20 10 00 00 00 00 00 08 10 20 30 81",
+                     "10 20 30 40 30 20 10 00 80", "7F 83"):
+            with self.subTest(data=data):
+                check_envelope(bytes.fromhex(data), False)
         for data in ("00", "80", "00 82 01", "00 82", "00 82 07", "00 FF 81"):
             with self.subTest(data=data), self.assertRaises(MusicError):
                 check_envelope(bytes.fromhex(data), False)
