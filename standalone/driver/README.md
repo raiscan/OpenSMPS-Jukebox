@@ -35,7 +35,7 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 | `0000h`–`00BFh` | Vectors, quarter-frame divider (`CalcQuarterFrame`), `KeyCodes`, `cfTie`/`cfNone`, `SetError`, `ClampFMVol`, `cfSetKey`/`cfKeyAdd` |
 | `00C0h`–`00FFh` | Coordination flag dispatch table (2-byte pointers for `E0h`–`FFh`) |
 | `0100h`–`01A7h` | Page-aligned PSG period table (84 words) |
-| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 words), PCM and 4-bit DPCM streaming loops (`CodeEnd = 18D5h`) |
+| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 words), PCM and 4-bit DPCM streaming loops (`CodeEnd = 18E1h`) |
 | `1900h`–`19FFh` | Boot initialisation (`Init`, `Preload`, `InitChips`), then `DPCM_HI` (256-byte high-nibble step table) |
 | `1A00h`–`1AFFh` | `DPCM_LO` (256-byte low-nibble step table, built at boot) |
 | `1B00h`–`1BFFh` | Boot table builder (`BuildRates`), then the page-aligned 256-byte decoded PCM ring (`PCM_CACHE`) |
