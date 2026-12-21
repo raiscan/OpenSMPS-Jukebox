@@ -71,6 +71,15 @@ speed correction with deadlines based on the VDP line counter. The two
 CPU harnesses now supply the counter, and the [PCM test](tests/pcm.py)
 checks how much a short part of the note can stretch or shrink.
 
+We heard a rough edge on a cymbal wash. The timing of individual
+writes varied even where the pitch test passed. For r7 Astra worked
+from our r6 source, cartridge output and a new test of the intervals
+between writes. We kept the same synthetic input on both sides of the
+comparison. We changed when OpenSMPS can serve a byte and how far it
+reads ahead, without using the implementation of another driver.
+The [r7 results](tests/RESULTS.md#the-space-between-two-samples) include
+the cases where the worst gap grew.
+
 For a separate comparison we ran the same synthetic songs through the
 existing jukebox exporter with a locally supplied game ROM. The
 [emulator probe](tests/log_ports.c) observes sound writes and their times.
@@ -110,13 +119,21 @@ could wait one update. That race was already present in r6. Neon now
 checks the tick before the command, so fades start on the update they were
 requested for. Claude Opus 5.5 coordinated the sessions and made one
 change outside the driver: the fade sweep reports an early completion only
-when the song still sounds just before the expected completion frame. What remains
+when the song still sounds just before the expected completion frame.
+Gemini 4 Neon then merged `main` (PR #5, `ea65e4b`, Astra's `PcmFeed`
+checkpoints, `0A`–`1A` read-ahead, full-queue end guard and interval
+checks) into the DPCM branch, combining both designs inside the 8 KiB
+image (`CodeEnd = 18FEh`, 58-byte stack untouched), adding 4-ROM-byte
+(8-sample) DPCM read-ahead with `DpcmCatchUp` and a `DpcmSecond`
+full-queue tail guard at rates `0A`–`1A`, extending `pcm.py`'s boundary
+and cadence checks to DPCM, and extending `compare_r6.py` to compare
+r6, #5 and the merged driver side by side. What remains
 is explicitly documented in [RESULTS.md](tests/RESULTS.md) and its
 [per-cell comparison appendix](tests/RESULTS-R6-COMPARISON.md): overload
-cases beyond the supported workload that also miss deadlines in r6 (fades
-during `combined`, extra commands on top of `combined`, and extra
+cases beyond the supported workload that also miss deadlines in r6 and #5
+(fades during `combined`, extra commands on top of `combined`, and extra
 distinct `EF` uploads per chord) and individual sub-scanline phase and
-within-hit gap trade-offs against r6.
+within-hit gap trade-offs against r6 and #5.
 
 ## What goes into a build
 

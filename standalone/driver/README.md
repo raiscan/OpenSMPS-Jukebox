@@ -32,31 +32,31 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 
 | Range | Use |
 | --- | --- |
-| `0000h`–`00BFh` | Vectors, quarter-frame divider (`CalcQuarterFrame`), `KeyCodes`, `cfTie`/`cfNone`, `SetError`, `ClampFMVol`, `cfSetKey`/`cfKeyAdd` |
+| `0000h`–`00BFh` | Vectors (`PcmFeed` at `0020h`, `PcmSlot` at `0030h`, `Irq` at `0038h`), `KeyCodes`, quarter-frame divider (`CalcQuarterFrame`), `cfTie`/`cfNone`/`cfSkip1`, `SetError`, `ClampFMVol`, `cfSetKey`/`cfKeyAdd` |
 | `00C0h`–`00FFh` | Coordination flag dispatch table (2-byte pointers for `E0h`–`FFh`) |
 | `0100h`–`01A7h` | Page-aligned PSG period table (84 words) |
-| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 words), PCM and 4-bit DPCM streaming loops (`CodeEnd = 18E1h`) |
+| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 low bytes + `StepSize`), PCM and 4-bit DPCM streaming loops, `AlgoCarriers` (`CodeEnd = 18FEh`, 2 bytes spare) |
 | `1900h`–`19FFh` | Boot initialisation (`Init`, `Preload`, `InitChips`), then `DPCM_HI` (256-byte high-nibble step table) |
 | `1A00h`–`1AFFh` | `DPCM_LO` (256-byte low-nibble step table, built at boot) |
 | `1B00h`–`1BFFh` | Boot table builder (`BuildRates`), then the page-aligned 256-byte decoded PCM ring (`PCM_CACHE`) |
 | `1C00h`–`1CBFh` | Page-aligned FM pitch table (`FMNoteTable`, 96 words) |
-| `1CC0h`–`1D3Ch` | `CatchUp`, `DpcmCatchUp`, `WriteYM0`/`WriteYM1`, `AlgoCarriers`, `cfUnsupported`, `CmdStop`/`SilenceStatus` |
+| `1CC0h`–`1D32h` | `CatchUp`, `DpcmCatchUp`, `WriteYM0`/`WriteYM1`, `cfUnsupported`, `CmdStop`/`SilenceStatus` |
 | `1D3Dh`–`1F85h` | Nine track records of 65 bytes each (mutually exclusive FM/PSG fields aliased) |
 | `1F86h`–`1FA7h` | Globals, streaming state (`DacDpcm`, `DacAcc`, `DacEnd`) and bank shadow (`CurBank`) |
 | `1FA8h`–`1FB5h` | `QuarterFrameBytes` fast-rate cache (`01h`–`0Eh`) |
 | `1FB6h`–`1FEFh` | Stack from `1FF0h` down (58 bytes; static worst-case call+IRQ depth is 28 bytes — 30 bytes spare — and measured peak including fades is 22 bytes; assembly fails if work RAM passes `1FBEh`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
-Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
-and a short service routine, `PcmDispatch` selects the pacing path and the
-streaming loops patch their waits, `MapDispatch` (four-way fast/slow PCM
-and DPCM entry), `DpcmFullBranch` and tick comparisons. `SetVoiceTable`
-patches `FMLoadVoice` with the song's voice table pointer (or `RET` when
-there are no voices) so `25 × id` computes in 102 clocks for any voice ID
-`00h`–`7Fh` with no voice cache in RAM. `SetDivider` patches `ParseSetDur`
-between `ld (ix+TR_DUR),a` and `jp ParseMulDur` so divider 1 has zero
-branch overhead. The interrupt handler counts ticks without touching the
-YM address latch or the ring.
+Keep the image in writable Z80 RAM. `PcmSlot` and `PcmFeed` switch between
+a return and a short service routine, `PcmDispatch` selects the pacing path
+and the streaming loops patch their waits, `MapDispatch` (four-way
+fast/slow PCM and DPCM entry), `Prefetch`/`Full`, `DpcmFullBranch` and
+tick comparisons. `SetVoiceTable` patches `FMLoadVoice` with the song's
+voice table pointer (or `RET` when there are no voices) so `25 × id`
+computes in 102 clocks for any voice ID `00h`–`7Fh` with no voice cache in
+RAM. `SetDivider` patches `ParseSetDur` between `ld (ix+TR_DUR),a` and
+`jp ParseMulDur` so divider 1 has zero branch overhead. The interrupt
+handler counts ticks without touching the YM address latch or the ring.
 
 **Reload the whole image before a hardware reset.** The 68000 front end
 already does this for each selection. During the eight quiet frames `Init`
@@ -261,27 +261,39 @@ sound out of tune. A chord held up the sample during the track walk,
 then the player ran fast to make up for it. Correcting once per frame
 left that pitch change in the recording.
 
-**r7 adds native 4-bit DPCM on the fetch side.** Two consecutive
-256-byte page-aligned tables (`DPCM_HI` at `1900h` for `Step[x >> 4]`
-and `DPCM_LO` at `1A00h` for `Step[x & 0Fh]`) decode each ROM byte into
-two unsigned 8-bit samples directly into `PCM_CACHE` (`1B00h`–`1BFFh`)
-in `69 + W` Z80 clocks (`34.5 + W/2` clocks per sample), keeping the
-running accumulator in `A'` and switching tables with `inc h` / `dec h`.
-Because `PCM_CACHE` holds decoded 8-bit bytes for both formats, all
-send-side paths (`PcmPaced`, `PcmBurst*`, `PcmHead*`, `DacDrain` and
-`SlowWrite`) remain completely shared and unchanged, and the address
-trace tags both decoded ring bytes with their source DPCM ROM byte.
-The running accumulator resets to `80h` on every trigger and in
-`DacPrime` (without writing `80h`), so retriggers, PAL double hits,
+**r7 combines native 4-bit DPCM on the fetch side with smoother DAC
+pacing.** Two consecutive 256-byte page-aligned tables (`DPCM_HI` at
+`1900h` for `Step[x >> 4]` and `DPCM_LO` at `1A00h` for `Step[x & 0Fh]`)
+decode each ROM byte into two unsigned 8-bit samples directly into
+`PCM_CACHE` (`1B00h`–`1BFFh`) in `69 + W` Z80 clocks (`34.5 + W/2`
+clocks per sample) in the streaming loop, keeping the running
+accumulator in `A'` and switching tables with `inc h` / `dec h`. Because
+`PCM_CACHE` holds decoded 8-bit bytes for both formats, all send-side
+paths (`PcmPaced`, `PcmBurst*`, `PcmFeed`/`FeedByte`, `PcmHead*`,
+`DacDrain` and `SlowWrite`) remain completely shared and unchanged, and
+the address trace tags both decoded ring bytes with their source DPCM
+ROM byte. The running accumulator resets to `80h` on every trigger and
+in `DacPrime` (without writing `80h`), so retriggers, PAL double hits,
 fades and `FADE_DAC_CUT` behave identically for PCM and DPCM.
 
-**r6 keeps the time in scanlines.** Use the [224-line video mode and
+**The clock runs in scanlines.** Use the [224-line video mode and
 free-running counter](../spec/host.md) the jukebox sets up. Each line
 takes 228 Z80 clocks in both regions. A sample interval is
 `(271 + 26 × rate) / 2` clocks. In 256ths of a line that comes to
-`round((271 + 26 × rate) × 32 / 57)`. Every 57 increments of the rate
-byte adds 832 units, so `ClockSteps` stores 57 words and `InitClock`
-adds 832 per complete group for rates `39h`–`FFh` and `00h`.
+`round((271 + 26 × rate) × 32 / 57)`. Every 57 rates add exactly 832
+units. In r7 we store the 57 low bytes in `ClockSteps` and compute the
+high byte in `StepSize` (which increments at remainders 8, 25 and 43),
+making room for `PcmFeed` and the DPCM read-ahead without shrinking the
+ring buffer.
+
+- At rates `0A` to `1A`, both formats use the wait between writes for
+  extra read-ahead: PCM fetches seven bytes per pair (+5 net), and DPCM
+  decodes up to four ROM bytes (eight samples, +6 net) via `DpcmLong`
+  (with a 1-decode `.top` top-up when 4–7 spaces remain) and uses
+  `DpcmCatchUp` when three or more lines behind so heavy patch bursts
+  recover promptly. Both `DacCheck` and `DpcmTail` guard against
+  wrapping a full ring onto the read cursor before copying the final
+  remainder.
 
 - `HL'` holds the next deadline, with the line in H and the fraction
   in L. `DE'` holds the interval. Each byte advances the same deadline
@@ -292,11 +304,19 @@ adds 832 per complete group for rates `39h`–`FFh` and `00h`.
   PAL (258 to 202 before truncation). The ordinary wrap at 256 needs
   no adjustment.
 - `DacRun` keeps the sample bank mapped between interrupts. E writes
-  the ring and `C'` reads it. Both wrap within the page. At rates
-  `01` to `1A` the loop normally fetches three bytes for every two
-  sent, then two once it has a reserve. Keep two spaces for final
-  fetches and one to distinguish full from empty. The last one or two
-  reads are explicit, so a sample can end at the last byte of a bank.
+  the ring and `C'` reads it. Both wrap within the page. The player
+  fetches two bytes per pair of writes. With six or more free places it
+  also fetches one extra byte at rates `01` to `09`, or five at `0A`
+  to `1A`. The four extra reads use time we used to spend waiting.
+  `InitClock` shortens the first wait and sets a matching delay for a
+  full queue. The two targets of `Prefetch` must share a page.
+- After a pair there's room for at least one more byte and a sentinel.
+  When fewer than seven bytes remain in ROM, `DacCheck` adds that count
+  to the queue length. A carry means a bulk copy would wrap the write
+  cursor onto the read cursor. There must still be at least two bytes
+  to read, so play another pair with no extra reads and check again.
+  Once they fit, fetch the exact remainder and drain the queue. The
+  sample can end on the last byte of a bank.
 - The fast loop checks V after the second byte. If behind, skip the
   second wait. If ahead, stretch it slightly. At rates `01` to `09`,
   three or more lines late, `CatchUp` sends a third byte and, if the
@@ -319,6 +339,13 @@ adds 832 per complete group for rates `39h`–`FFh` and `00h`.
   are fewer than 64 bytes left after the second. Otherwise the first
   patches of a big chord can empty the buffer while the Z80 still
   needs the music bank to play the other parts.
+- `PcmFeed` at `20h` fills the gaps between ordinary `PcmSlot` calls at
+  `30h`. During FM and PSG sustains, envelope reads and modulation setup
+  it can send one due byte. The regular slot still checks for the V
+  counter jumping backwards and handles bursts. Keep a regular slot on
+  either side of these short jobs. `PcmFeed` stays off at rates `01`
+  to `09` and during the first of two pending hits. Both entry points
+  must be disarmed when the queue runs dry or another hit replaces it.
 - A second drum can arrive before the first has played a single byte,
   particularly on a PAL double update. `DacRetrigger` detects this and
   calls `DacPrime` to queue roughly an eighth of a frame of the first

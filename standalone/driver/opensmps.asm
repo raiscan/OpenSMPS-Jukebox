@@ -19,10 +19,10 @@
 ;   IX   current track
 ;   HL   stream pointer while a track's byte stream is parsed
 ;   I    ParseUnit flag budget (interrupt mode 1 never consults I)
-;   AF'  scratch for YM writes, preserved across RST 28h
+;   AF'  scratch for YM writes, preserved across both PCM checkpoints
 ;   BC'  PCM ring reader, HL' deadline, DE' scanlines per byte
 ;        DacPrime borrows L', C' and D' for a pending double hit
-;   AF   dead at every RST 28h, even when PCM is off
+;   AF   dead at both PCM checkpoints, even when PCM is off
 ;   IY   unused
 
 	cpu	z80
@@ -31,7 +31,7 @@
 ; ---------------------------------------------------------------------------
 ; Tunables
 ; ---------------------------------------------------------------------------
-IRQ_PAD		equ	10	; djnz passes that hold the V-blank handler past the INT pulse
+IRQ_PAD		equ	9	; djnz passes that hold the V-blank handler past the INT pulse
 FADE_RATE	equ	3	; music updates per fade step
 FADE_STEPS	equ	72	; fade steps before silence (72*3 = 216 updates)
 FADE_DAC_CUT	equ	24	; fade step at which DAC playback stops
@@ -40,8 +40,9 @@ PARSE_GUARD	equ	250	; coordination flags per stream unit before a track is stopp
 DPCM_HI		equ	1900h	; page-aligned DPCM high-nibble step table (built at boot)
 DPCM_LO		equ	1A00h	; page-aligned DPCM low-nibble step table (DPCM_HI + 100h)
 PCM_CACHE	equ	1B00h	; page aligned, separate from track state
-PCM_COUNT	equ	253	; leave two final fetches and one empty sentinel
-DPCM_GAP	equ	4	; keep ring <= 253 (matching PCM_COUNT) for busy chords
+PCM_COUNT	equ	253	; SlowFill may fetch two bytes below this watermark
+PAIR_READS	equ	7	; ordinary pair: two mandatory, five optional
+DPCM_GAP	equ	6	; keep <= 253 queued (free >= 6 for 2 optional DPCM decodes)
 ; The fastest streams need a limit on what one track can spend
 ; before the other tracks get their turn and we can refill the ring.
 BURST_RATES	equ	9	; rate codes 01h..09h
@@ -200,13 +201,13 @@ _ram		set	_ram+size
 	rvar	CurBank,1	; bank register shadow (FFh = invalid)
 	rvar	Tempo,1
 	rvar	TempoAcc,1
-	rvar	Playing,1
 	rvar	SongLoaded,1
 	rvar	Preloaded,1	; boot uploaded leading voices for SongBase/MusicBank
 	rvar	FirstFrame,1
 	rvar	TicksDone,1
 	rvar	Region,1
 	rvar	PalCount,1
+	rvar	Playing,1
 	rvar	Fading,1
 	rvar	FadeLevel,1
 	rvar	FadeTimer,1
@@ -234,6 +235,13 @@ Reset:
 	ld	sp,STACK_TOP
 	jp	Init
 
+; Use the free space before the signature for the FM channel codes.
+KeyCodes:
+	db	0,1,2,4,5,6
+	if $ > 10h
+	error "reset and key codes overlap the signature"
+	endif
+
 	org	10h
 	db	"OpenSMPS Z80 r7",0	; identification for the packager
 
@@ -241,7 +249,23 @@ Reset:
 ; single RET (21 clocks including RST). Dispatch through the shadow
 ; registers when active. The slot can change the YM address latch and
 ; clobbers AF. Never insert one between an address and its data byte.
-	org	28h
+; Use PcmFeed to split long sustains and envelope steps. It can send
+; ONE due byte. Leave the counter wrap check and catch-up to the regular
+; PcmSlot on either side. RET becomes EXX only during a buffered stream.
+	org	20h
+PcmFeed:
+	ret
+	ld	a,(VCOUNT)
+	sub	h
+	cp	PCM_EARLY
+	jr	nc,PcmReturn
+	ld	a,2Ah
+	jp	FeedByte
+
+	if $ > 30h
+	error "single-byte feed overlaps the regular PCM slot"
+	endif
+	org	30h
 PcmSlot:
 	exx
 PcmDispatch:
@@ -281,6 +305,12 @@ Irq:
 ; Start-up helpers (Init itself lives in BootArea and runs once before
 ; BuildRates overwrites BootArea with DPCM_HI/DPCM_LO).
 ; ===========================================================================
+sendPcm	macro
+	ld	a,(bc)
+	inc	c
+	ld	(YM_D0),a
+	endm
+
 ; Compute D = floor(frame_clocks / (2 * (271 + 26 * rate))) for rate A (0 = 256).
 ; Called by BuildRates at boot and by DacPrime for slow rates (> QFRAME_SIZE).
 CalcQuarterFrame:
@@ -324,9 +354,6 @@ CalcQuarterDiv:
 	ld	d,b
 	ret
 
-KeyCodes:
-	db	0,1,2,4,5,6
-
 cfTie:
 	set	F_TIE,(ix+TR_FLAGS)
 cfNone:
@@ -369,10 +396,14 @@ cfKeyAdd:
 	ld	(ix+TR_KEY),a
 	ret
 
+cfSkip1:
+	inc	hl
+	ret
+
 ; The top quarter of page 0 holds the 2-byte dispatch pointers for E0..FF.
 ; DoFlag doubles the opcode (E0..FF -> C0..FE) and dispatches via PUSH/RET.
 	if $ > 0C0h
-	error "initialisation overlaps dispatch table"
+	error "page 0 helpers overlap dispatch table"
 	endif
 	org	0C0h
 FlagTable:
@@ -625,11 +656,13 @@ CmdPlay:
 .psgn:	or	a
 	jr	z,.psgdone
 	ld	b,a
-	ld	c,0
+	ld	c,80h
 .psg:	call	InitPSGEntry
 	ld	de,TR_SIZE
 	add	ix,de
-	inc	c
+	ld	a,c
+	add	a,20h
+	ld	c,a
 	djnz	.psg
 .psgdone:
 	ld	a,STAT_PLAYING		; 1
@@ -643,14 +676,14 @@ InitFMEntry:
 	call	InitTrackCommon
 	ld	a,c
 	or	a
-	jr	z,.dac
-	ld	(ix+TR_KIND),K_FM
+	jr	nz,.fm
+	ld	a,6			; TR_KIND is already 0 (K_DAC)
+	jr	.chan
+.fm:	ld	(ix+TR_KIND),K_FM
 	dec	a
 	cp	3
 	jr	c,.chan
 	inc	a
-	jr	.chan
-.dac:	ld	a,6			; TR_KIND is already 0 (K_DAC)
 .chan:	ld	(ix+TR_CHAN),a
 	ld	d,a
 	and	3
@@ -671,12 +704,7 @@ InitPSGEntry:
 	inc	hl
 	ld	(ix+TR_ENVID),a
 	ld	(ix+TR_KIND),K_PSG
-	ld	a,c
-	rrca
-	rrca
-	rrca
-	or	80h
-	ld	(ix+TR_CHAN),a
+	ld	(ix+TR_CHAN),c
 	ret
 
 ; Reads stream pointer, key and volume of a header entry and sets track defaults.
@@ -753,10 +781,14 @@ MusicService:
 .music:
 	; The hardware slots never change kind. Direct calls keep the hot
 	; path short, leaving more of each V-blank period to feed the DAC.
+	if F_ACTIVE <> 7
+	error "service uses the sign bit to test for an active track"
+	endif
 service	macro	slot,routine
 	ld	ix,Tracks+slot*TR_SIZE
-	bit	F_ACTIVE,(ix+TR_FLAGS)
-	call	nz,routine
+	ld	a,(Tracks+slot*TR_SIZE+TR_FLAGS)
+	or	a
+	call	m,routine
 	rst	PcmSlot
 	endm
 	service	0,UpdateDAC
@@ -771,9 +803,13 @@ service	macro	slot,routine
 	ld	a,(Fading)
 	or	a
 	call	nz,FadeRefresh
-	; song end when every track has stopped
-	ld	ix,Tracks
-	ld	b,NUM_TRACKS
+	; The DAC lane often runs for the whole song. Test it directly
+	; before walking the other tracks to check for the end.
+	ld	a,(Tracks+TR_FLAGS)
+	or	a
+	ret	m
+	ld	ix,Tracks+TR_SIZE
+	ld	b,NUM_TRACKS-1
 	ld	de,TR_SIZE
 .alive:	bit	F_ACTIVE,(ix+TR_FLAGS)
 	ret	nz
@@ -807,6 +843,7 @@ UpdateFM:
 	dec	(ix+TR_DUR)
 	jp	z,FMExpire
 	ld	c,(ix+TR_FLAGS)		; cache flags for the sustain checks
+	rst	PcmFeed
 	bit	F_REST,c
 	ret	nz
 	ld	a,(ix+TR_FVENV)
@@ -1372,12 +1409,10 @@ FMVolEnvStep:
 	ld	a,(ix+TR_VOICEID)
 	inc	a
 	ret	nz
-	jp	FMWriteTLs
+	jr	.tl
 .write:	ld	(ix+TR_FVVAL),a
-	jp	FMWriteTLs
-.cmd:	cp	81h			; common parked hold: no base recovery needed
-	ret	z
-	call	VolEnvCmd
+.tl:	jp	FMWriteTLs
+.cmd:	call	VolEnvCmd
 	ld	(ix+TR_FVPOS),e
 	jr	nc,.setval
 	or	a
@@ -1385,9 +1420,7 @@ FMVolEnvStep:
 	cp	81h
 	ret	z
 	ld	a,7Fh			; 83h and others: hold at full attenuation
-	cp	(ix+TR_FVVAL)
-	ret	z
-	jr	.write
+	jr	.setval
 
 ; Shared volume-envelope command decoder (80h..84h) for FMVolEnvStep and PSGEnvStep.
 ; Entry: HL = base + E, DE = pos (D = 0), A = command byte (>= 80h).
@@ -1446,6 +1479,7 @@ UpdatePSG:
 	jr	nz,.fill
 .nofill:
 	ld	c,(ix+TR_FLAGS)		; cache flags across freq and volume checks
+	rst	PcmFeed
 	ld	a,(ix+TR_MODCTL)
 	or	a
 	jr	nz,.mod
@@ -1841,17 +1875,13 @@ PSGSilenceStop:
 PSGDropCaches:
 	push	hl
 	ld	hl,Tracks+SLOT_PSG*TR_SIZE+TR_FLAGS
-	ld	a,(hl)
+	ld	de,TR_SIZE
+	ld	b,3
+.clr:	ld	a,(hl)
 	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
 	ld	(hl),a
-	ld	hl,Tracks+(SLOT_PSG+1)*TR_SIZE+TR_FLAGS
-	ld	a,(hl)
-	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
-	ld	(hl),a
-	ld	hl,Tracks+(SLOT_PSG+2)*TR_SIZE+TR_FLAGS
-	ld	a,(hl)
-	and	~((1<<F_VCACHE)|(1<<F_FCACHE))
-	ld	(hl),a
+	add	hl,de
+	djnz	.clr
 	pop	hl
 	ret
 
@@ -1863,6 +1893,7 @@ PSGEnvStep:
 	call	EnvLookup
 	ret	z
 	ld	e,(ix+TR_ENVPOS)
+	rst	PcmFeed
 	ld	d,0
 	add	hl,de
 	ld	a,(hl)
@@ -1872,11 +1903,7 @@ PSGEnvStep:
 	ld	(ix+TR_ENVPOS),e
 .value:	ld	(ix+TR_ENVVAL),a
 	jp	PSGWriteVol
-.cmd:	cp	81h			; common parked rest: skip base recovery
-	jr	z,.rest0
-	cp	83h			; common parked silence: skip base recovery
-	jr	z,.sil0
-	call	VolEnvCmd
+.cmd:	call	VolEnvCmd
 	ld	(ix+TR_ENVPOS),e
 	jr	nc,.value
 	cp	81h
@@ -2163,11 +2190,6 @@ SetDivider:
 MulDiv:
 	ld	e,a
 	ld	a,(HdrDiv)
-	dec	a
-	jr	nz,.mul
-	ld	a,e
-	ret
-.mul:	inc	a
 	or	a
 	ret	z			; HdrDiv == 0 wraps immediately to 0 (256)
 	ld	d,a
@@ -2203,6 +2225,7 @@ ClearModEnv:
 ; Loads the live F0 counters from the pending parameters.
 ; Entered with F0 modulation active (bit 7 of TR_MODCTL set).
 LoadModCounters:
+	rst	PcmFeed
 	ld	a,(ix+TR_MDELAY)
 	ld	(ix+TR_MDLYC),a
 	ld	a,(ix+TR_MRATE)
@@ -2229,6 +2252,7 @@ ModStep:
 	jp	p,ModEnvStep
 ; Direct entry when F0 modulation is already known active (bit 7 set).
 ModStepF0:
+	rst	PcmSlot
 	ld	a,(ix+TR_MDLYC)
 	dec	a
 	jr	nz,.wait		; delay > 1 (or 0->FFh): still waiting
@@ -2304,12 +2328,7 @@ ModEnvStep:
 	ld	(ix+TR_MENVCACHE+1),d
 	or	1			; NC, NZ (updated)
 	ret
-.cmd:	ld	a,c
-	cp	81h
-	jr	z,.hold0
-	cp	83h
-	jr	z,.hold0
-	or	a
+.cmd:	or	a
 	sbc	hl,de			; recover envelope base
 	ld	b,16
 .read:	ld	d,0
@@ -2346,7 +2365,7 @@ ModEnvStep:
 	jr	.mnext2
 .hold:	dec	e
 	ld	(ix+TR_MENVPOS),e
-.hold0:	set	F_HOLD,(ix+TR_FLAGS)
+	set	F_HOLD,(ix+TR_FLAGS)
 	scf
 	ret
 .jump:	ld	e,c
@@ -2405,10 +2424,6 @@ DoFlag:
 	ld	l,a
 	ex	de,hl
 	push	de
-	ret
-
-cfSkip1:
-	inc	hl
 	ret
 
 cfPan:
@@ -2482,9 +2497,9 @@ FMApplyVol:
 	ld	a,(ix+TR_VOICEID)
 	inc	a
 	ret	nz
-	jp	FMWriteTLs
+	jr	.tl
 .write:	ld	(ix+TR_VOL),a
-	jp	FMWriteTLs
+.tl:	jp	FMWriteTLs
 
 cfVol2:
 	inc	hl			; the first operand is ignored
@@ -2655,10 +2670,10 @@ ModEnvSelect:
 	ld	(ix+TR_MODCTL),a
 	res	F_FCACHE,(ix+TR_FLAGS)
 	or	a
-	jp	nz,ClearModEnv
+	jr	nz,.clr
 	ld	(ix+TR_MACC),a
 	ld	(ix+TR_MACC+1),a
-	jp	ClearModEnv
+.clr:	jp	ClearModEnv
 
 cfModOff:
 	res	7,(ix+TR_MODCTL)
@@ -2771,9 +2786,9 @@ cfCall:
 
 cfReturn:
 	ld	a,(ix+TR_SP)
-	dec	a
-	cp	0FFh
+	or	a
 	jr	z,cfStackError
+	dec	a
 	ld	(ix+TR_SP),a
 	add	a,a
 	add	a,TR_STACK
@@ -2794,19 +2809,16 @@ IxOffset:
 
 cfStackError:
 	ld	a,ERR_STACK
-	call	SetError
-	jp	StopTrack
+	jp	cfErrStop
 
 cfMeta:
 	ld	a,(hl)
 	inc	hl
 	or	a
 	jr	z,.tempo
-	dec	a
-	jr	z,.skip1		; 01 sound command (not supported)
-	dec	a
-	jr	z,.skip1		; 02 pause (not supported)
-	dec	a
+	cp	3
+	jr	c,.skip1		; 01 sound command / 02 pause (not supported)
+	sub	3
 	jr	z,.skip3		; 03 RAM poke (not supported)
 	dec	a
 	jr	z,.div			; 04
@@ -2905,8 +2917,7 @@ FadeRefresh:
 	bit	F_ACTIVE,(ix+TR_FLAGS)
 	call	nz,PSGWriteVol
 	pop	bc
-	ld	de,TR_SIZE
-	add	ix,de
+	add	ix,de			; DE is still TR_SIZE (even across PSGDropCaches)
 	djnz	.psg
 	ret
 
@@ -3037,23 +3048,19 @@ DacPrime:
 	ld	d,PCM_CACHE>>8
 	ld	iy,(DacPtr)
 	ld	h,DPCM_HI>>8
-	and	3
-	ld	b,a
+	rrca
 	ld	a,80h
-	jr	z,.dquad
-.dpeel:	decodeDpcmIy 0
+	jr	nc,.dpair
+	decodeDpcmIy 0
 	inc	iy
-	djnz	.dpeel
 	ld	b,a
 	ld	a,e
 	or	a
 	jr	z,.primed
 	ld	a,b
-.dquad:	ld	bc,4
+.dpair:	ld	bc,2
 .dloop:	decodeDpcmIy 0
-	decodeDpcmIy 1
-	decodeDpcmIy 2
-	ld	l,(iy+3)
+	ld	l,(iy+1)
 	add	a,(hl)
 	ld	(de),a
 	inc	e
@@ -3199,6 +3206,7 @@ DacTrigger:
 	ld	(YM_D0),a
 	ld	a,PCM_OFF
 	ld	(PcmSlot),a
+	ld	(PcmFeed),a
 	xor	a
 	ld	(HeadDelay+1),a
 	ld	a,(hl)
@@ -3210,12 +3218,6 @@ DacTrigger:
 fetchPcm	macro
 	ld	d,PCM_CACHE/256
 	ldi
-	endm
-
-sendPcm	macro
-	ld	a,(bc)
-	inc	c
-	ld	(YM_D0),a
 	endm
 
 ; During sequencing HL' holds the next deadline, DE' the interval
@@ -3277,9 +3279,11 @@ PcmBurst3:
 	jr	$+2			; 12 clocks for YM busy before returning
 	jp	PcmReturn
 PcmEmpty:
+	exx
+PcmOff:
 	ld	a,PCM_OFF
 	ld	(PcmSlot),a
-	exx
+	ld	(PcmFeed),a
 	ret
 PcmWrap:
 	ld	a,h
@@ -3289,27 +3293,57 @@ PcmBack:
 	ld	a,(VCOUNT)
 	jr	PcmNow
 
+; Entered from PcmFeed with the shadow registers selected.
+FeedByte:
+	ld	(YM_A0),a
+	sendPcm
+	add	hl,de
+	ld	a,(PcmEnd+1)
+	cp	c
+	jp	z,PcmEmpty
+	exx
+	ret
+
 ; Q8.8 scanlines per sample = (271 + 26r) * 32 / 57.
 ; Every 57 increments of the rate byte adds exactly 832 units.
-; Round once here. The slow initialiser adds 832 per complete group.
+; Round before taking the low byte. StepSize supplies the high byte.
+; The slow initialiser adds 832 per complete group.
 ClockSteps:
 _rate	set	0
 	rept	57
-	dw	((271+26*_rate)*32+28)/57
+	db	(((271+26*_rate)*32+28)/57)&255
 _rate	set	_rate+1
 	endm
+
+; A = rate modulo 57. DE = scanlines per byte in Q8.8. Only the low
+; bytes need a table. The high byte changes at rates 8, 25 and 43.
+StepSize:
+	ld	l,a
+	ld	h,0
+	ld	de,ClockSteps
+	add	hl,de
+	ld	e,(hl)
+	ld	d,0
+	cp	8
+	ret	c
+	inc	d
+	cp	25
+	ret	c
+	inc	d
+	cp	43
+	ret	c
+	inc	d
+	ret
 
 InitClock:
 	ld	a,(DacRate)
 	ld	hl,PcmBurst
 	ld	bc,Fast
-	ld	de,DpcmFast
 	dec	a
 	cp	BURST_RATES
 	jr	nc,.paceset
 	ld	hl,PcmBurst2
 	ld	bc,CatchUp
-	ld	de,DpcmCatchUp
 .paceset:
 	ld	(PcmRepeat+1),hl
 	inc	a
@@ -3318,8 +3352,25 @@ InitClock:
 	bit	7,(hl)
 	jr	nz,.dpcm
 	ld	(DacLate+1),bc
-	ld	(WaitFirst+1),a
 	ld	(WaitLast+1),a
+	; Fast pairs read up to three bytes. For rates 0Ah..1Ah, spend
+	; eight 13-clock waits on four more cartridge reads instead.
+	; Move both the optional fetch and the matching full-ring delay.
+	; Slower streams never use WaitFirst or the pair loop.
+	ld	b,a
+	ld	c,ReadOne&255
+	ld	d,FullShort-Full-2
+	cp	BURST_RATES+1
+	jr	c,.short
+	ld	c,ReadFive&255
+	ld	d,0
+	sub	8
+.short:	ld	(WaitFirst+1),a
+	ld	a,d
+	ld	(Full+1),a
+	ld	a,c
+	ld	(Prefetch+1),a
+	ld	a,b
 	ld	hl,PcmMap
 	dec	a
 	cp	PAIR_RATES
@@ -3332,9 +3383,8 @@ InitClock:
 	ld	hl,PcmSlowMap
 .pcm_map:
 	ld	(MapDispatch+1),hl
-	jr	.clock
-.dpcm:	ld	(DpcmLate+1),de
-	ld	hl,(DacPtr)
+	jp	.clock
+.dpcm:	ld	hl,(DacPtr)
 	ld	bc,(DacLeft)
 	add	hl,bc
 	ld	(DacEnd),hl
@@ -3347,12 +3397,10 @@ InitClock:
 	ld	hl,DpcmBreak
 	ld	(SlowExit+1),hl
 	ld	hl,DpcmSlowMap
-	ld	(MapDispatch+1),hl
-	jr	.clock
+	jr	.pcm_map
 .dpcm_fast:
-	dec	hl
-	dec	hl
-	dec	hl
+	ld	de,-5
+	add	hl,de
 	ld	c,a
 	ld	a,h
 	ld	(DpcmEndHi+1),a
@@ -3361,27 +3409,50 @@ InitClock:
 	ld	hl,DpcmMap
 	ld	(MapDispatch+1),hl
 	ld	a,c
-	ld	hl,0418h		; jr $+6 for rate 1 (skip djnz + ld b)
+	ld	hl,0418h		; jr $+6 for rate 1 and 0Ah..0Eh
 	cp	1
 	jr	z,.dw1
-	ld	l,06h			; ld b, rate-1 for rates 2..26
+	cp	BURST_RATES+1
+	jr	c,.dw1_2to9
+	cp	15
+	jr	c,.dw1			; 0Ah..0Eh: jr $+6 (3 optional decodes fill Wait1)
+	sub	14			; 0Fh..1Ah: ld b, rate-14
+	jr	.dw1_set
+.dw1_2to9:
+	dec	a			; 02h..09h: ld b, rate-1
+.dw1_set:
 	ld	h,a
-	dec	h
+	ld	l,06h
 .dw1:	ld	(DpcmWait1),hl
+	ld	a,c
+	ld	d,4			; DPCM_GAP = 4 for 01h..09h (1 optional decode)
+	ld	hl,((DpcmFullShort-DpcmFullBranch-2)<<8)|38h	; jr c,DpcmFullShort
 	cp	4
-	jr	c,.dw2_1to3
-	ld	a,DpcmFull-DpcmFullBranch-2
-	ld	(DpcmFullBranch+1),a
+	jr	c,.dw_br
+	ld	b,2			; 34 T pad when full at rates 04h..09h
+	ld	h,DpcmFull-DpcmFullBranch-2
+	cp	BURST_RATES+1
+	jr	c,.dw_pad
+	ld	d,8			; DPCM_GAP = 8 for 0Ah..1Ah (3 optional decodes)
+	ld	hl,((DpcmLong-DpcmFullBranch-2)<<8)|18h		; jr DpcmLong
+	ld	b,a
+	dec	b			; 0Ah..0Eh: L = 9..13 (146..210 T pad)
+	cp	15
+	jr	c,.dw_pad
+	ld	b,13			; 0Fh..1Ah: 210 T pad when full
+.dw_pad:
+	ld	a,b
+	ld	(DpcmFull+1),a
+.dw_br:	ld	(DpcmFullBranch),hl
+	ld	a,d
+	ld	(DpcmGap+1),a
 	ld	a,c
 	cp	5
 	jr	c,.dw2_4
-	dec	h
-	dec	h
-	dec	h			; ld b, rate-4 for rates 5..26 (L is already 06h)
+	sub	4			; ld b, rate-4 for rates 5..26
+	ld	h,a
+	ld	l,06h
 	jr	.dw2set
-.dw2_1to3:
-	ld	a,DpcmFullShort-DpcmFullBranch-2
-	ld	(DpcmFullBranch+1),a
 .dw2_4:	ld	hl,0418h		; jr $+6 for rates 1..4 (Half 2 has +49 T loop/decode overhead)
 .dw2set:
 	ld	(DpcmWait2),hl
@@ -3394,13 +3465,13 @@ InitClock:
 	jr	nc,.slow
 	cp	PAIR_RATES+1
 	jr	nc,.mid_slow
-	call	ClockLookup
+	call	StepSize
 	; Setup + first fetch/decode to Sample 0 takes ~1.04 (PCM) / ~1.24 (DPCM)
 	; scanlines, so Sample 0 lands near VCOUNT + 1.54..1.74 on average.
 	ld	h,1			; H = VCOUNT + 1, L = 128 (V+1.50)
 	jr	.vsnap
 .mid_slow:
-	call	ClockLookup
+	call	StepSize
 .start_slow:
 	; Slow-poll rates (> PAIR_RATES) spend ~2 scanlines in setup and
 	; SlowFill/DpcmSlowFill before entering SlowPoll. Setting H = VCOUNT + 3
@@ -3428,21 +3499,11 @@ InitClock:
 	add	hl,de
 	jr	.test
 .done:	push	hl
-	call	ClockLookup
+	call	StepSize
 	pop	hl
 	add	hl,de
 	ex	de,hl
 	jr	.start_slow
-ClockLookup:
-	add	a,a
-	ld	e,a
-	ld	d,0
-	ld	hl,ClockSteps
-	add	hl,de
-	ld	e,(hl)
-	inc	hl
-	ld	d,(hl)
-	ret
 
 ; Keep the sample bank mapped between VBlanks. HL/BC address the
 ; unread part of the sample. E and C' are write and read positions
@@ -3503,13 +3564,10 @@ PcmMap:
 	jr	DacCheck
 
 ; Send a pair per pass. CatchUp can extend that pair to four.
-; Normally fetch three to build a reserve.
-; When the ring is full, spend 14 clocks in place of the extra read.
 ; C' - E - 1 is the free space after the first write, modulo 256.
-DacFull:
-	ld	a,0
-	cp	0
-	jr	DacSecond
+; With six spaces we can still read five extra bytes plus the second
+; mandatory one. The second send leaves at most 254 queued. Otherwise
+; replace the extra reads with a delay to keep the two writes spaced.
 DacLoop:
 	fetchPcm
 	exx
@@ -3523,8 +3581,24 @@ WaitFirst:
 	exx
 	sub	e
 	dec	a
-	cp	256-PCM_COUNT
-	jr	c,DacFull
+	cp	PAIR_READS-1
+Prefetch:
+	jp	nc,ReadFive		; InitClock patches only the low byte
+Full:	jr	FullShort		; or fall through with displacement zero
+	ld	a,6			; 102 clocks in place of four extra reads
+.pad:	dec	a
+	jr	nz,.pad
+	nop
+FullShort:
+	jr	DacSecond
+ReadFive:
+	rept	PAIR_READS-3
+	fetchPcm
+	endm
+ReadOne:
+	if (ReadFive>>8) <> (ReadOne>>8)
+	error "prefetch targets must share a page"
+	endif
 	fetchPcm
 DacSecond:
 	fetchPcm
@@ -3560,7 +3634,7 @@ DacTickCmp:
 	jr	DacCheck		; IRQ patches this to JR DacBreak
 DacCheck:
 	ld	a,c
-	cp	3
+	cp	PAIR_READS
 	jp	nc,DacLoop
 	ld	a,b
 	or	a
@@ -3568,12 +3642,18 @@ DacCheck:
 	ld	a,c
 	or	a
 	jr	z,DacDrain
-	fetchPcm
-	ld	a,c
-	or	a
-	jr	z,DacDrain
-	fetchPcm
-; The last one or two fetches are complete. Finish without touching ROM.
+	; BC = 1..6 unread. If queued + unread would reach 256, the ring
+	; has 250..254 bytes. At least two reads remain and fewer than
+	; six positions are free, so one normal pair is safe and skips
+	; all optional reads. Recheck before copying the rest.
+	ld	a,e
+	exx
+	sub	c
+	exx
+	add	a,c
+	jp	c,DacLoop
+.last:	fetchPcm
+	jp	pe,.last		; LDI sets P/V while BC is nonzero
 DacDrain:
 	ld	a,(TicksDone)
 	ld	(TailTickCmp+1),a
@@ -3617,9 +3697,7 @@ DacDone:
 DacDoneAfter:
 	xor	a
 	ld	(DacActive),a
-	ld	a,PCM_OFF
-	ld	(PcmSlot),a
-	ret
+	jp	PcmOff
 DacBreak:
 	ld	(DacPtr),hl
 	ld	(DacLeft),bc
@@ -3635,16 +3713,22 @@ DacBreakSaved:
 	ld	a,b
 	or	c
 	jr	z,DacDoneAfter
-	ld	a,PCM_OFF
-	ld	(PcmSlot),a
-	ret
+	jp	PcmOff
 .read:	ld	a,224
 	ld	(PcmLast+1),a
 	ld	hl,PcmPaced
 	ld	(PcmDispatch+1),hl
 	ld	a,PCM_ON
 	ld	(PcmSlot),a
-	rst	PcmSlot
+	; The fastest rates already spend much of the queue on each
+	; patch. DacTrigger leaves their extra checkpoints disarmed.
+	ld	a,(DacRate)
+	dec	a
+	cp	BURST_RATES
+	jr	c,.skip
+	ld	a,PCM_ON
+	ld	(PcmFeed),a
+.skip:	rst	PcmSlot
 	ret
 
 ; Beyond PAIR_RATES a variable wait makes corrections expensive.
@@ -3729,7 +3813,7 @@ DpcmMap:
 	or	a
 	jr	nz,.big
 	ld	a,l
-	cp	4
+	cp	6
 	jp	c,DpcmTailCount
 .big:	ld	h,DPCM_HI>>8
 	jr	DpcmLoop
@@ -3762,39 +3846,40 @@ DecodeOneDpcm:
 	decodeDpcm
 	ret
 
-DpcmBreak:
-	ex	af,af'
-	ld	(DacAcc),a
-	ld	(DacPtr),bc
-	ld	hl,(DacEnd)
-	or	a
-	sbc	hl,bc
-	ld	(DacLeft),hl
-	ld	b,h
-	ld	c,l
-	jp	DacBreakSaved
-
 DpcmFull:
-	ld	l,2			; 34 T pad when full at rates 4..26 (matches Half 2's +13 T margin)
+	ld	l,2			; InitClock patches: 2 (rates 4..9), 9..13 (rates 0Ah..1Ah)
 .pad:	dec	l
 	jr	nz,.pad
 DpcmFullShort:
 	jr	DpcmSecond		; rates 1..3 land here (94 T at rate 01, >= 90 T YM busy)
+DpcmLong:
+	jr	c,.top			; free < 8: top up to 253 if free >= 4, else pad
+	decodeDpcm			; 2nd optional decode
+	decodeDpcm			; 3rd optional decode (total 4 ROM bytes = 8 samples / pair)
+	jr	DpcmReadOne
+.top:	cp	4
+	jr	c,DpcmFull
+	ld	l,5			; ~82 T + 1 optional decode (~72 T) fills ring to 253
+.tpad:	dec	l
+	jr	nz,.tpad
+	jr	DpcmReadOne
 DpcmLoop:
 	decodeDpcm			; 69 + W clocks for 2 decoded samples
 	exx
 	sendPcm
 	add	hl,de
 DpcmWait1:
-	ld	b,1			; InitClock patches to jr $+6 (r=1) or ld b,r-1 (r>=2)
+	ld	b,1			; InitClock patches: jr $+6 (r=1, 0Ah..0Eh), r-1 (2..9), r-14 (0Fh..1Ah)
 	djnz	$
 	ld	b,PCM_CACHE>>8
 	ld	a,c
 	exx
 	sub	e
-	cp	DPCM_GAP		; keep <= 253 queued (matching PCM_COUNT)
+DpcmGap:
+	cp	DPCM_GAP		; InitClock patches: 4 (01h..09h) or 8 (0Ah..1Ah)
 DpcmFullBranch:
-	jr	c,DpcmFull		; InitClock patches target to DpcmFullShort for rates 1..3
+	jr	c,DpcmFull		; InitClock patches: jr c,DpcmFullShort/DpcmFull (1..9) or jr DpcmLong (0Ah..1Ah)
+DpcmReadOne:
 	decodeDpcm
 DpcmSecond:
 	exx
@@ -3804,7 +3889,7 @@ DpcmSecond:
 	jp	z,DpcmWait2
 	cp	PCM_EARLY
 DpcmLate:
-	jp	c,DpcmCatchUp		; SetPace selects DpcmFast or DpcmCatchUp
+	jp	c,DpcmCatchUp		; always DpcmCatchUp (all pair rates 01h..1Ah)
 	cp	-4
 	jr	nc,DpcmEarly
 	ld	a,h
@@ -3835,6 +3920,18 @@ DpcmEndHi:
 DpcmEndLo:
 	cp	0
 	jp	c,DpcmLoop
+	jr	DpcmTail
+DpcmBreak:
+	ex	af,af'
+	ld	(DacAcc),a
+	ld	(DacPtr),bc
+	ld	hl,(DacEnd)
+	or	a
+	sbc	hl,bc
+	ld	(DacLeft),hl
+	ld	b,h
+	ld	c,l
+	jp	DacBreakSaved
 DpcmTail:
 	ld	hl,(DacEnd)
 	or	a
@@ -3843,23 +3940,22 @@ DpcmTail:
 DpcmTailCount:
 	or	a
 	jr	z,.drain
-	ld	h,DPCM_HI>>8
-.tl:	push	af
-.twait:	ld	a,e
+	; L = 1..5 unread ROM bytes (2..10 samples). If queued + 2*rem >= 256,
+	; drain via DpcmSecond first (queued <= 253 implies rem >= 2, so even
+	; DpcmCatchUp's single decode can never wrap BC past FFFFh).
+	ld	l,a
+	add	a,a
+	ld	h,a
+	ld	a,e
 	exx
 	sub	c
 	exx
-	cp	254
-	jr	c,.tdec
-	exx
-	sendPcm
-	add	hl,de
-	ld	b,6			; >= 90 clocks YM busy margin
-	djnz	$
-	ld	b,PCM_CACHE>>8
-	exx
-	jr	.twait
-.tdec:	call	DecodeOneDpcm
+	add	a,h
+	ld	h,DPCM_HI>>8
+	jp	c,DpcmSecond
+	ld	a,l
+.tl:	push	af
+	call	DecodeOneDpcm
 	pop	af
 	dec	a
 	jr	nz,.tl
@@ -3904,13 +4000,14 @@ WriteTrackFMReg:
 
 ; Keys off and silences every FM operator, the DAC and the PSG.
 SilenceAll:
-	ld	a,PCM_OFF
-	ld	(PcmSlot),a
+	call	DacDoneAfter
 	xor	a
-	ld	(DacActive),a
-	ld	(Playing),a
-	ld	(Fading),a
-	ld	(FadeLevel),a
+	ld	hl,Playing
+	ld	(hl),a
+	inc	hl
+	ld	(hl),a
+	inc	hl
+	ld	(hl),a
 	ld	hl,KeyCodes
 	ld	b,6
 .key:	ld	c,(hl)
@@ -3940,6 +4037,11 @@ SilenceAll:
 	djnz	.f16
 	ret
 
+; Output operators per algorithm, as stored slot bits (slot 0 = OP1,
+; 1 = OP2, 2 = OP3, 3 = OP4). Used only to fade.
+AlgoCarriers:
+	db	08h,08h,08h,08h,0Ah,0Eh,0Eh,0Fh
+
 CodeEnd:
 BootArea	equ	DPCM_HI
 	if CodeEnd > BootArea
@@ -3953,6 +4055,7 @@ BootArea	equ	DPCM_HI
 Init:
 	ld	a,PCM_OFF
 	ld	(PcmSlot),a
+	ld	(PcmFeed),a
 	xor	a
 	ld	hl,ST_STATUS
 	ld	b,5
@@ -4224,13 +4327,9 @@ WriteYMPort:
 	pop	de
 	ret
 
-; Output operators per algorithm, as stored slot bits (slot 0 = OP1,
-; 1 = OP2, 2 = OP3, 3 = OP4). Used only to fade.
-AlgoCarriers:
-	db	08h,08h,08h,08h,0Ah,0Eh,0Eh,0Fh
-
 cfUnsupported:
 	ld	a,ERR_FLAG
+cfErrStop:
 	call	SetError
 	jp	StopTrack
 

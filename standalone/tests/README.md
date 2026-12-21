@@ -125,8 +125,9 @@ two 16 KiB DPCM samples sharing a 32 KiB bank so the second finishes on `FFFFh`)
 The default `--dpcm exact` uses DPCM only for lossless even-length samples.
 
 This sends known data through the short tail paths, the lookahead threshold,
-the 256-byte wrap and the last byte of a full bank. The quick run uses
-13 rates, including both sides of the change from pairs to single bytes
+the 256-byte wrap and the last byte of a full bank. It checks both
+sides of the `09` to `0A` refill change and every tail length with a
+well-stocked queue. The quick run uses 15 rates, including both sides of the change from pairs to single bytes
 and the first repeat of the interval table. The second command tries
 every rate byte, including the slowest one at `00`.
 
@@ -137,6 +138,13 @@ we also slide a window of about 20 ms along the whole note, one sample
 at a time. No window can be more than 3.5% long or short. Try this with
 the same rate `0C` tone playing under five changing FM patches. A driver can
 play every byte in order and still put an audible wobble on the note.
+
+At `0A` we also check the intervals between neighbouring writes. A long
+gap followed by a short one can disappear from the average while still
+roughening a sound. Try a held chord, then change three or five voices
+every six ticks. The [interval test](pcm.py) checks the RMS deviation
+from 265.5 clocks, the longest gap and the worst 20 ms stretch.
+[See how r6 and r7 compare](RESULTS.md#the-space-between-two-samples).
 
 The separate overload test runs the five patch changes every six
 ticks over a tone at `01`, `05` or `09`. Here we check that no gap
@@ -222,9 +230,9 @@ include the extra cases on the emulator too.
 `dpcm-combined-hi-voices` in NTSC and PAL, catching any rate-dependent
 or high-voice-ID deadline miss under peak stress.
 
-To regenerate the per-cell r6 vs r7 comparison appendix and run the
-documented overload probes (fade during `combined`, extra commands on
-`combined`, and extra distinct `EF` uploads on FM1):
+To regenerate the per-cell r6 vs #5 vs merged r7 comparison appendix and
+run the documented overload probes (fade during `combined`, extra
+commands on `combined`, and extra distinct `EF` uploads on FM1):
 
 ```sh
 python3 -m standalone.tests.compare_r6 --chips "$CHIPS" --blastem "$BLASTEM/libblastem.so" \
