@@ -123,11 +123,17 @@ when the song still sounds just before the expected completion frame.
 Gemini 4 Neon then merged `main` (PR #5, `ea65e4b`, Astra's `PcmFeed`
 checkpoints, `0A`–`1A` read-ahead, full-queue end guard and interval
 checks) into the DPCM branch, combining both designs inside the 8 KiB
-image (`CodeEnd = 18FEh`, 58-byte stack untouched), adding 4-ROM-byte
-(8-sample) DPCM read-ahead with `DpcmCatchUp` and a `DpcmSecond`
-full-queue tail guard at rates `0A`–`1A`, extending `pcm.py`'s boundary
+image (`CodeEnd = 18FCh`, 58-byte stack untouched), adding 4-ROM-byte
+(8-sample) DPCM read-ahead with `DpcmCatchUp` and a paced `DpcmTail`
+full-queue guard at rates `0A`–`1A`, extending `pcm.py`'s boundary
 and cadence checks to DPCM, and extending `compare_r6.py` to compare
-r6, #5 and the merged driver side by side. What remains
+r6, #5 and the merged driver side by side. A sixth review by Astra
+flagged stress/isolated gap regressions, a tight 8-clock PAL wait-5
+DPCM margin, an unreached `DpcmTail` drain-guard branch in tests, and
+an unguarded git-revision lookup in `test_trace.py`; Neon recovered all
+six aggregate metrics past their baselines, raised the tightest PAL
+wait-5 DPCM margin to 117 clocks, added an instrumented drain-guard
+trace test, and guarded the revision test. What remains
 is explicitly documented in [RESULTS.md](tests/RESULTS.md) and its
 [per-cell comparison appendix](tests/RESULTS-R6-COMPARISON.md): overload
 cases beyond the supported workload that also miss deadlines in r6 and #5

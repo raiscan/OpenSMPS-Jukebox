@@ -35,12 +35,12 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 | `0000h`–`00BFh` | Vectors (`PcmFeed` at `0020h`, `PcmSlot` at `0030h`, `Irq` at `0038h`), `KeyCodes`, quarter-frame divider (`CalcQuarterFrame`), `cfTie`/`cfNone`/`cfSkip1`, `SetError`, `ClampFMVol`, `cfSetKey`/`cfKeyAdd` |
 | `00C0h`–`00FFh` | Coordination flag dispatch table (2-byte pointers for `E0h`–`FFh`) |
 | `0100h`–`01A7h` | Page-aligned PSG period table (84 words) |
-| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 low bytes + `StepSize`), PCM and 4-bit DPCM streaming loops, `AlgoCarriers` (`CodeEnd = 18FEh`, 2 bytes spare) |
+| `01A8h`–`18FFh` | Resident code, `ClockSteps` (57 low bytes + `StepSize`), PCM and 4-bit DPCM streaming loops (`CodeEnd = 18FCh`, 4 bytes spare) |
 | `1900h`–`19FFh` | Boot initialisation (`Init`, `Preload`, `InitChips`), then `DPCM_HI` (256-byte high-nibble step table) |
 | `1A00h`–`1AFFh` | `DPCM_LO` (256-byte low-nibble step table, built at boot) |
 | `1B00h`–`1BFFh` | Boot table builder (`BuildRates`), then the page-aligned 256-byte decoded PCM ring (`PCM_CACHE`) |
 | `1C00h`–`1CBFh` | Page-aligned FM pitch table (`FMNoteTable`, 96 words) |
-| `1CC0h`–`1D32h` | `CatchUp`, `DpcmCatchUp`, `WriteYM0`/`WriteYM1`, `cfUnsupported`, `CmdStop`/`SilenceStatus` |
+| `1CC0h`–`1D3Bh` | `CatchUp`, `DpcmCatchUp`, `WriteYM0`/`WriteYM1`, `AlgoCarriers`, `cfUnsupported`, `CmdStop`/`SilenceStatus` (1 byte spare before `1D3Dh`) |
 | `1D3Dh`–`1F85h` | Nine track records of 65 bytes each (mutually exclusive FM/PSG fields aliased) |
 | `1F86h`–`1FA7h` | Globals, streaming state (`DacDpcm`, `DacAcc`, `DacEnd`) and bank shadow (`CurBank`) |
 | `1FA8h`–`1FB5h` | `QuarterFrameBytes` fast-rate cache (`01h`–`0Eh`) |
