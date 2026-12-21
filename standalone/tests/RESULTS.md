@@ -1,5 +1,67 @@
 # How much can the Z80 get through in one frame?
 
+## Keeping a note in tune
+
+**r6 uses the video chip's line counter to pace the DAC.** Try playing
+one second of a 220 Hz sine wave with all five FM patches changing
+every six ticks. The pitch used to dip as the chord came in and rise
+as the Z80 caught up. Counting bytes or listening for late drum hits
+missed it. Even the whole note was within 1% of the right length.
+
+We checked the same 12,281 bytes at rate `0C` in both players using
+the [CPU harness](chip_trace.c) with 3, 3, 4 clocks of cartridge wait.
+For each write we measured its distance in Z80 clocks from an even
+spacing between the first and last writes. The RMS figure measures
+how far the timing wandered over the note. The last two columns give
+the largest duration error in any run of about 20 ms, sliding one byte
+at a time. Smaller is better in all four columns.
+
+| What the other channels played | r5 RMS | r6 RMS | r5 worst 20 ms | r6 worst 20 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Held chord, NTSC | 1,233 | 158 | 5.49% | 1.33% |
+| Held chord, PAL | 2,820 | 162 | 9.02% | 1.24% |
+| Changing chords, NTSC | 8,492 | 324 | 30.83% | 2.52% |
+| Changing chords, PAL | 9,332 | 355 | 34.51% | 2.67% |
+
+Individual writes can still be far apart. The longest gap under changing
+chords grew from 1,446 to 1,526 clocks. The improvement comes from
+correcting the speed throughout the note instead of once a frame.
+
+### What happens at the limit?
+
+- **On its own**, a tone at each of the 256 rate codes in both regions
+  played every byte in order, with a duration between 0.9981 and 1.0022
+  times nominal. The highest RMS error was 689 clocks. We also checked
+  short hits, the last byte of a bank and 64 pairs of rapid attacks.
+- **With five patches changing every six ticks**, the three fast rates
+  `01`, `05` and `09` still reached the last byte. The longest gap
+  was 1,515 clocks. At `01` the whole note ran about 1.1% long, but
+  the worst 20 ms window was off by 45.31% on NTSC and 50.77% on PAL.
+  For exposed pitched samples, use a slower rate or stagger patch
+  changes. Shortening the gaps alone can't make this load sound clean.
+- **Sequencing** passed all 44 runs of the [load sweep](README.md)
+  with each of three cartridge wait settings. The least time left in
+  the frame after a DAC start came on `combined` in PAL. It was 3,619
+  clocks with no wait, 1,109 with 3, 3, 4 and 181 with a fixed five.
+- **Whole cartridges in BlastEm** gave 3,540 of 3,540 FM attacks in
+  their expected frames across the 44 runs. All four tone runs wrote
+  12,281 bytes. These are emulator and CPU model results. Cartridge
+  contention and the timing of VDP reads on a console remain untested.
+
+To repeat the measurements, use the [test setup](README.md) and run
+these commands from the repository root. For r5 use the driver from
+[the preceding revision](https://github.com/raiscan/OpenSMPS-Jukebox/tree/6e0ea40c9bea78a4cf6a9b843d16747c0b29dbb0/standalone/driver)
+with the same harness. The stricter timing tests will fail on r5.
+
+```sh
+python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates
+python3 -m standalone.tests.stress --variants --sweep "$CHIPS" --require-match
+python3 -m standalone.tests.stress --variants --sweep "$CHIPS" --require-match --rom-wait 0
+python3 -m standalone.tests.stress --variants --sweep "$CHIPS" --require-match --rom-wait 5
+```
+
+The results below describe earlier builds.
+
 ## Two chords in one PAL frame
 
 **r5 passed all 36 original runs and eight more with changes to the

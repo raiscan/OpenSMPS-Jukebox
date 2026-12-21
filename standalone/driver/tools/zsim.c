@@ -2,7 +2,7 @@
 /*
  * zsim: runs the OpenSMPS Z80 image against a model of the Mega Drive
  * sound bus (Z80 RAM, YM2612 ports with a busy flag, bank register,
- * SN76489, 68000 window) and the host mailbox protocol. Logs every chip
+ * SN76489, VDP scanline counter, 68000 window) and the host mailbox protocol. Logs every chip
  * write with its cycle time and writes a VGM file.
  *
  *   zsim --driver opensmps.bin --rom rom.bin --bank 4 --frames 600 \
@@ -39,6 +39,13 @@ static void add_ev(uint64_t t, uint8_t kind, uint8_t reg, uint8_t val) {
 static uint8_t rd(Z80 *z, uint16_t a) {
 	if (a < 0x4000) return ram[a & 0x1FFF];
 	if (a < 0x6000) return now(z) < ym_busy_until ? 0x80 : 0x00;
+	if (a == 0x7F08) {
+		/* Same 224-line mode and VBlank origin as chip_trace.c. */
+		int pal = ram[0x1FF1], lines = pal ? 313 : 262;
+		int line = (now(z) / 228 + 224) % lines;
+		extra_t += 3;
+		return line > (pal ? 258 : 234) ? line - lines : line;
+	}
 	if (a >= 0x8000) {
 		extra_t += waits;
 		size_t off = ((size_t)bankreg << 15) | (a & 0x7FFF);

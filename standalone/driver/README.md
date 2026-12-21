@@ -5,7 +5,7 @@ An independently written Mega Drive Z80 music driver for the S3K dialect of
 SMPS Z80 Type 2 music that OpenSMPS-Deck exports. It runs from an
 8192-byte Z80 RAM image and follows the host contract in
 [host.md](../spec/host.md) and the format in [music.md](../spec/music.md).
-The image identifies itself as `OpenSMPS Z80 r5` at `0010h`.
+The image identifies itself as `OpenSMPS Z80 r6` at `0010h`.
 
 It was written from those two documents, public YM2612, SN76489 and Z80
 documentation, and black-box runs of the spec oracle. No other driver's
@@ -32,12 +32,13 @@ then checks that the image is exactly 8192 bytes. Builds are reproducible.
 
 | Range | Use |
 | --- | --- |
-| `0000h`–`18FFh` | Resident code and tables. `CodeEnd` is the first spare byte in the listing |
-| `1900h`–`1AFFh` | Voice preload and chip initialisation at boot, then 256 sample rate targets |
+| `0000h`–`19FDh` | Resident code and tables. The FM pitch table occupies `1900h`–`19BFh` |
+| `19FEh`–`19FFh` | Spare from `CodeEnd` to the start of boot code |
+| `1A00h`–`1AFFh` | Voice preload and chip initialisation at boot, then 256 quarter-frame lengths |
 | `1B00h`–`1BFFh` | Rate table builder at boot, then a page-aligned ring of upcoming PCM bytes |
-| `1C00h`–`1EB3h` | Nine track records of 72 bytes each, followed by globals |
-| `1EB4h`–`1EEFh` | Addresses of the first 30 FM voices. Larger IDs still use the full address calculation |
-| `1EF0h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
+| `1C00h`–`1EAAh` | Nine track records of 72 bytes each, followed by globals |
+| `1EABh`–`1EE6h` | Addresses of the first 30 FM voices. Larger IDs still use the full address calculation |
+| `1EE7h`–`1FEFh` | Stack from `1FF0h` down (assembly fails if work RAM passes `1EF0h`) |
 | `1FF0h`–`1FFFh` | Mailbox and telemetry (host.md) |
 
 Keep the image in writable Z80 RAM. `PcmSlot` switches between a return
@@ -50,11 +51,12 @@ the ring.
 **Reload the whole image before a hardware reset.** The 68000 front end
 already does this for each selection. During the eight quiet frames
 `BuildRates` reuses the space occupied by the boot routines. In order
-`01` through `FF`, then `00` (256), it writes little-endian words of
-`floor(frame clocks × 128 / (271 + 26 × rate))`. Each gives the target
-number of bytes per frame in units of 1/64 byte. The first PCM transfer
-can then overwrite `BuildRates` itself. An ordinary stop and play on the
-same region needs no reset.
+`01` through `FF`, then `00` (256), it writes one byte per rate, the
+number of whole samples in a quarter of a frame. That's
+`floor(frame clocks / (2 × (271 + 26 × rate)))`. Only the double-hit
+path needs this table. The first PCM transfer can then overwrite
+`BuildRates` itself. An ordinary stop and play in the same region
+needs no reset.
 
 ## Host protocol
 
@@ -240,46 +242,66 @@ There is only one cartridge window. During `DacRun` it points at the sample.
 While sequencing, it usually points at the music. Switching banks for
 every DAC byte would leave very little time to play it.
 
-1. `DacRun` reads three bytes for every two sent until the ring holds
-   `PCM_COUNT` bytes. Then it reads two and sends two. Both paths take
-   about the same time so the pitch doesn't jump when the buffer fills.
-   The tail path reads just the remaining bytes and drains the ring.
-2. At V-blank `DacBreak` saves the bank pointer and the number of bytes
-   left to fetch. `L'` points to the next queued byte and `E'` to the next
-   free position. They wrap within one page. A new hit empties the ring.
-3. `rst PcmSlot` gives the DAC a turn while the sequencer owns the bank.
-   The fast path plays a byte whenever one is available. For slower
-   samples `D'` accumulates the step in `C'` and a carry plays the byte.
-   With PCM off the slot costs 21 clocks including the return. Only put
-   these calls **between** complete YM writes. Each slot selects register
-   `2A` again and would redirect an outstanding data write.
-4. `DacClock` subtracts the unread count from the fetch pointer. That
-   gives the position actually heard, even at the end of the last page.
-   A new hit reserves about 1/32 of a frame for setup and the bank
-   change. The first V-blank establishes a starting position and switches
-   to the normal playback delay. Later V-blanks compare
-   the advance with the region's target in units of 1/64 byte per frame.
-   The last frame's error is weighted three times as heavily as the
-   accumulated error. Both are bounded to fit a signed word.
-5. A loop counter adjusts the wait by 13 clocks per byte. At the faster
-   rates a branch over a short run of NOPs trims it by four clocks per
-   pair. A busy frame can stretch the sound. Catching up changes the
-   wait, leaving the sample pointer alone.
-6. On a PAL double update or after a late frame, the next DAC note
-   can arrive while the previous hit is still waiting for its first
-   byte. `DacRetrigger` detects this after the parser returns. `DacPrime`
-   puts roughly an eighth of a frame of the first hit at the end of
-   the ring, up to 61 bytes or the end of the sample. While preparing
-   the next chord the Z80 plays that queue at the outgoing rate. When
-   the read index wraps to zero the queue is empty and both cursors
-   are ready for the next hit. With few tracks, `DacRun` has to drain
-   the remainder first. `HeadDelay` preserves the outgoing delay even
-   if the second hit has a completely different rate. Holds and rests
-   leave the running sample alone.
+In r5 a one-second note could last almost exactly a second and still
+sound out of tune. A chord held up the sample during the track walk,
+then the player ran fast to make up for it. Correcting once per frame
+left that pitch change in the recording.
 
-This trades some Z80 time for continuity. You can still exhaust the
-buffer or run out of time in a frame. The [load sweep](../tests/RESULTS.md)
-measures both the spacing between writes and whether the music kept up.
+**r6 keeps the time in scanlines.** Use the [224-line video mode and
+free-running counter](../spec/host.md) the jukebox sets up. Each line
+takes 228 Z80 clocks in both regions. A sample interval is
+`(271 + 26 × rate) / 2` clocks. In 256ths of a line that comes to
+`round((271 + 26 × rate) × 32 / 57)`. Every 57 rates add exactly 832
+units, so `InitClock` only needs a table of 57 words.
+
+- `HL'` holds the next deadline, with the line in H and the fraction
+  in L. `DE'` holds the interval. Each byte advances the same deadline
+  whether the sequencer or the streaming loop sent it. Subtract H from
+  V in eight bits. Values 0 to 191 mean due or late. The other 64
+  values cover an early read, including the jump backwards in blanking.
+  Move the deadline back by six lines on NTSC (234 to 229) or 57 on
+  PAL (258 to 202 before truncation). The ordinary wrap at 256 needs
+  no adjustment.
+- `DacRun` keeps the sample bank mapped between interrupts. E writes
+  the ring and `C'` reads it. Both wrap within the page. At rates
+  `01` to `1A` the loop normally fetches three bytes for every two
+  sent, then two once it has a reserve. Keep two spaces for final
+  fetches and one to distinguish full from empty. The last one or two
+  reads are explicit, so a sample can end at the last byte of a bank.
+- The fast loop checks V after the second byte. If behind, skip the
+  second wait. If ahead, stretch it slightly. At rates `01` to `09`,
+  three or more lines late, `CatchUp` sends a third byte and, if the
+  fetch count permits, reads two more and sends a fourth. At rates
+  `1B` through `FF`, then `00`, there is time to check each byte.
+  `SlowPoll` checks for an interrupt and bounds the wait to 60 attempts.
+- The interrupt counts a tick and changes the branch at the end of a
+  pair to return control to the sequencer. `MapStream` rechecks the
+  tick after switching banks in case the interrupt already happened.
+  `DacBreak` saves the fetch address, remaining length and end of the
+  queue. The queued samples are now available during the track walk.
+- Put `rst PcmSlot` **between complete YM writes**. It reselects
+  register `2A` and can overwrite the address latch. Treat AF as dead
+  at each slot. The slot leaves the alternate AF alone. The parser
+  keeps its flag budget in I (interrupt mode 1). With PCM off the slot
+  costs 21 clocks including the return. Otherwise `PcmPaced` takes a
+  snapshot of V and sends queued bytes due at that instant. The loop
+  in `PcmBurst` takes 90 clocks between data writes. At rates `01` to
+  `09`, `SetPace` limits each slot to three bytes, or two if there
+  are fewer than 64 bytes left after the second. Otherwise the first
+  patches of a big chord can empty the buffer while the Z80 still
+  needs the music bank to play the other parts.
+- A second drum can arrive before the first has played a single byte,
+  particularly on a PAL double update. `DacRetrigger` detects this and
+  calls `DacPrime` to queue roughly an eighth of a frame of the first
+  drum, up to 61 bytes or the end of the sample. The track walk plays
+  from that queue at the outgoing rate. `HeadDelay` preserves the rate
+  for any remainder before the next hit begins. Holds and rests leave
+  the running sample alone.
+
+The DAC has no hardware sample timer. Individual writes can still be
+late, the buffer can run dry and a new drum cuts off the previous one.
+The [load sweep](../tests/RESULTS.md) checks byte order, short-term
+pitch stability and whether the rest of the music kept up.
 
 ## Tests
 

@@ -2,6 +2,8 @@
 """Exercise complete PCM hits at the queue, page and sample clock boundaries."""
 
 from argparse import ArgumentParser
+from dataclasses import replace
+import json
 from math import fsum, sqrt
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,9 +11,9 @@ from tempfile import TemporaryDirectory
 from ..assemble import assemble
 from ..driver.tools.smpsbuild import Song as Bank, header
 from ..image import PAGE, cartridge, sample_banks
-from ..package import Sample, Song
+from ..package import Sample, Song, read_native
 from .conformance import build_trace, check_pcm, period, simulate
-from .stress import sine
+from .stress import cases, sine
 
 
 def probe(pcm, rate):
@@ -28,9 +30,9 @@ def probes(all_rates=False):
     # Exhaust the short final-fetch paths, wrap the queue indices and
     # finish on the very last byte of a page. Non-periodic test values
     # and the ROM address trace independently identify bad ring reads.
-    for n in (1, 2, 3, 4, 5, 95, 96, 97, 175, 176, 177, 255, 256, 257, 1023, PAGE):
+    for n in (1, 2, 3, 4, 5, 95, 96, 97, 252, 253, 254, 255, 256, 257, 1023, PAGE):
         yield probe(bytes((i * 31 ^ i >> 3) & 255 for i in range(n)), 12), False
-    rates = range(256) if all_rates else (1, 2, 6, 12, 14, 26, 60, 96, 255, 0)
+    rates = range(256) if all_rates else (1, 2, 6, 12, 14, 26, 27, 56, 57, 60, 96, 255, 0)
     for rate in rates:
         yield probe(*sine(rate)), True
 
@@ -55,7 +57,17 @@ def timing(times, rate):
     return measured / nominal, residual
 
 
-def run_batch(tests, trace, rom, front, driver):
+def window_error(times, rate, pal):
+    """Worst duration error over sliding windows of roughly 20 ms."""
+    step = (271 + 26 * (rate or 256)) / 2
+    clock = (53203424 if pal else 53693175) / 15
+    width = round(clock / (50 * step))
+    target = width * step
+    return max(abs((t1 - t0) / target - 1)
+               for t0, t1 in zip(times, times[width:]))
+
+
+def run_batch(tests, trace, rom, front, driver, *, pressure=False):
     songs = [song for song, _ in tests]
     locations, _ = sample_banks(songs)
     rom.write_bytes(cartridge(front, driver, songs))
@@ -71,6 +83,23 @@ def run_batch(tests, trace, rom, front, driver):
                     ratio, jitter = timing(chips.times, sample.rate)
                     print(f"{tv} {song.name}: {ratio:.4f}x nominal duration, "
                           f"RMS timing error {jitter:.0f} Z80 clocks after removing drift")
+                    if pressure:
+                        # At high rates a burst of five patch uploads can
+                        # consume the read-ahead queue. Test for stalls and
+                        # drift separately from the normal pitch budget.
+                        gap = max(t1 - t0 for t0, t1 in zip(chips.times, chips.times[1:]))
+                        worst = window_error(chips.times, sample.rate, pal)
+                        print(f"  Longest gap {gap} clocks, worst 20 ms duration error {worst:.2%}")
+                        if gap > 2000 or abs(1 - ratio) > .02:
+                            raise AssertionError("Fast stream stalled or drifted by more than 2%")
+                        continue
+                    if jitter > 700:
+                        raise AssertionError("RMS timing error above 700 clocks")
+                    if sample.rate == 12:
+                        worst = window_error(chips.times, sample.rate, pal)
+                        print(f"  Worst 20 ms duration error: {worst:.2%}")
+                        if worst > .035:
+                            raise AssertionError("Short-term drift above 3.5% at rate 0C")
                     if abs(1 - ratio) > .01:
                         raise AssertionError("Duration more than 1% off nominal")
             except AssertionError as exc:
@@ -132,14 +161,31 @@ def main():
         work = Path(directory)
         trace = build_trace(args.chips, work)
         rom = work / "probes.bin"
+        # A regular stream on an otherwise idle chip is an easy test.
+        # Repeat the same tone under sustained and changing five-part
+        # chords. The length alone won't catch a pitch wobble.
+        project = work / "chords.smps.json"
+        pressure = []
+        for case in cases():
+            if case.tone:
+                project.write_text(json.dumps(case.make()), encoding="utf-8")
+                song = read_native(project)
+                tests.append((song, True))
+                if case.name == "tone-chords":
+                    for rate in (1, 5, 9):
+                        fast = replace(song, name=f"Fast chords {rate:02X}",
+                                       samples={0x81: Sample(*sine(rate))})
+                        pressure.append((fast, True))
         failures = []
         # One ROM has 99 menu slots and needs one 32 KiB music bank per song.
         for first in range(0, len(tests), 80):
             failures.extend(run_batch(tests[first:first + 80], trace, rom, front, driver))
+        failures.extend(run_batch(pressure, trace, rom, front, driver, pressure=True))
         if failures:
             raise SystemExit("\n".join(failures))
         pairs = double_update(trace, rom, front, driver)
-        print(f"{len(tests)*2} complete hits and {pairs} retrigger pairs verified")
+        print(f"{len(tests)*2} complete hits, {len(pressure)*2} high-load hits "
+              f"and {pairs} retrigger pairs verified")
 
 
 if __name__ == "__main__":

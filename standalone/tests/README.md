@@ -95,8 +95,11 @@ FM attacks in order and compares the final sounding state of each frame.
 
 The test models a scanline of INT, 262 or 313 lines of 228 Z80 clocks,
 a [YM busy interval and register timing checks](../driver/README.md#timing)
-and repeating 3, 3, 4 clock waits for banked reads.
-Those are approximations. The 68000, VDP and analogue output aren't simulated.
+and repeating 3, 3, 4 clock waits for banked reads. Both CPU harnesses
+provide the 224-line V counter at `7F08h`, starting at line 224 with
+three extra clocks per read. That includes the backwards step in
+blanking. The CPU tests don't run the 68000, a full VDP or an analogue
+output stage.
 There are also [hardware timing notes](https://plutiedev.com/mirror/kabuto-hardware-notes)
 worth reading if you want to repeat this on a console.
 
@@ -117,13 +120,27 @@ python3 -m standalone.tests.pcm --chips "$CHIPS" --all-rates
 ```
 
 This sends known data through the short tail paths, the lookahead threshold,
-the 256-byte wrap and the last byte of a full bank. Ten one-second tones
-exercise rates from `01` through `FF` and `00`. We check every byte, limit
-the duration error to 1% on those isolated tones and report the variation
-around a straight line between the first and last writes. That last figure
-helps pick out a wavering pitch even when the average speed looks fine.
-The second command tries every rate byte, including the slowest one at
-`00`. Both commands run the test in PAL and NTSC. They also put two
+the 256-byte wrap and the last byte of a full bank. The quick run uses
+13 rates, including both sides of the change from pairs to single bytes
+and the first repeat of the interval table. The second command tries
+every rate byte, including the slowest one at `00`.
+
+For each isolated one-second tone we check every byte, limit the duration error
+to 1% and measure how far each write strays from a straight line between
+the first and last writes. The RMS limit is 700 Z80 clocks. At rate `0C`
+we also slide a window of about 20 ms along the whole note, one sample
+at a time. No window can be more than 3.5% long or short. Try this with
+the same rate `0C` tone playing under five changing FM patches. A driver can
+play every byte in order and still put an audible wobble on the note.
+
+The separate overload test runs the five patch changes every six
+ticks over a tone at `01`, `05` or `09`. Here we check that no gap
+exceeds 2,000 clocks and the complete tone stays within 2% of its
+nominal duration. We still check every byte and source address and
+report the worst 20 ms window. The pitch can move considerably under
+this load. See the [measurements](RESULTS.md#keeping-a-note-in-tune).
+
+Both commands run in PAL and NTSC. They also put two
 drums on consecutive updates 5 and 6, where PAL has to start both
 within one display frame. These 64 pairs cover short and long first
 hits at four rates. On PAL the first hit must play at least an eighth
