@@ -222,6 +222,16 @@ include the extra cases on the emulator too.
 `dpcm-combined-hi-voices` in NTSC and PAL, catching any rate-dependent
 or high-voice-ID deadline miss under peak stress.
 
+To regenerate the per-cell r6 vs r7 comparison appendix and run the
+documented overload probes (fade during `combined`, extra commands on
+`combined`, and extra distinct `EF` uploads on FM1):
+
+```sh
+python3 -m standalone.tests.compare_r6 --chips "$CHIPS" --blastem "$BLASTEM/libblastem.so" \
+  --out standalone/tests/RESULTS-R6-COMPARISON.md
+python3 -m standalone.tests.compare_r6 --chips "$CHIPS" --overloads-only
+```
+
 Try adding `--rom-wait 0` to `--sweep` or `--rate-sweep`. That removes the extra
 bus waits and exposes writes that reach the YM too quickly. Try
 `--rom-wait 5` to see what happens with five extra clocks on every

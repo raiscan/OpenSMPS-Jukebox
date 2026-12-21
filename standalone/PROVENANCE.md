@@ -95,18 +95,22 @@ covers the exact and optimal least-squared-error encoder/decoder
 [host.md](spec/host.md), fetch-side Z80 DPCM decoding and supporting
 size/cycle optimisations in [opensmps.asm](driver/opensmps.asm) (r7),
 and the DPCM unit, trace and stress tests. OpenAI Codex GPT-6.3 Astra
-conducted two independent clean-room reviews: the first identified
-rate-dependent PAL stress misses, individual PCM timing regressions,
-deduplicated-sample checker collisions, fade stack depth and benchmark
-directory verification; the second identified uncached high-voice-ID
-DPCM stress misses, `ParsePSG` chord-gap overhead, rate-band phase
-clustering on isolated tones, the 32-byte static worst-case stack depth
-and incomplete per-metric reporting. Gemini 4 Neon resolved all findings
-from both reviews, replaced the fixed voice cache with a 102-clock
-uncached `FMLoadVoice` (freeing 14 bytes of stack), added physical
-scanline phase-locking and DPCM loop wait symmetry, and extended the
-permanent `--variants` and `--rate-sweep` suites with uncached
-high-voice-ID cases (`combined-hi-voices` and `dpcm-combined-hi-voices`).
+conducted three independent clean-room reviews covering rate-dependent
+PAL stress misses, uncached high-voice-ID DPCM deadlines, individual PCM
+and DPCM timing regressions, deduplicated-sample checker collisions,
+benchmark directory verification, static worst-case stack depth, overload
+boundaries and per-cell reporting. Gemini 4 Neon fixed the blocking
+correctness, deadline and regression issues — replacing the fixed voice
+cache with a 102-clock uncached `FMLoadVoice` (58-byte stack, 28-byte
+static worst case), adding physical scanline phase-locking, four-way
+`MapDispatch`, DPCM loop symmetry and faster fade-aware TL uploads, and
+extending `--variants`, `--rate-sweep` and `compare_r6.py`. What remains
+is explicitly documented in [RESULTS.md](tests/RESULTS.md) and its
+[per-cell comparison appendix](tests/RESULTS-R6-COMPARISON.md): overload
+cases beyond the supported workload that also miss deadlines in r6 (fades
+during `combined`, extra commands on top of `combined`, and extra
+distinct `EF` uploads per chord) and individual sub-scanline phase and
+within-hit gap trade-offs against r6.
 
 ## What goes into a build
 
